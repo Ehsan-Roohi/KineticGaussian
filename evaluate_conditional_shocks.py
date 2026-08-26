@@ -20,11 +20,22 @@ from kgfr.utils import choose_device, load_json, set_seed
 
 def model_from_config(cfg: dict) -> ConditionalPhaseGaussianMixture:
     model_cfg = cfg.get("model", {})
+    mach_basis = str(model_cfg.get("mach_basis", "legendre"))
+    mach_anchors = model_cfg.get("mach_anchors")
+    if mach_basis == "local_linear":
+        if not mach_anchors:
+            raise ValueError("model.mach_anchors is required for local_linear")
+        lo, hi = map(float, cfg["mach_bounds"])
+        if not hi > lo:
+            raise ValueError("mach_bounds must be increasing")
+        mach_anchors = [2.0 * (float(value) - lo) / (hi - lo) - 1.0 for value in mach_anchors]
     return ConditionalPhaseGaussianMixture(
         num_kernels=int(model_cfg.get("num_kernels", 512)),
         variant=str(model_cfg.get("variant", "xvx")),
         mach_degree=int(model_cfg.get("mach_degree", 2)),
         conditioning=str(model_cfg.get("conditioning", "all")),
+        mach_basis=mach_basis,
+        mach_anchors=mach_anchors,
         log_scale_min=float(model_cfg.get("log_scale_min", -6.0)),
         log_scale_max=float(model_cfg.get("log_scale_max", -0.7)),
         init_log_scale=float(model_cfg.get("init_log_scale", -2.4)),
