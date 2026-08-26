@@ -2,7 +2,17 @@
 set -euo pipefail
 
 ROOT="${KGFR_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-PYTHON_BIN="${KGFR_PYTHON:-python}"
+DEFAULT_PY=/work/pi_roohie_umass_edu/roohie_umass_edu/.conda/envs/dde-tf/bin/python
+PYTHON_BIN="${KGFR_PYTHON:-$DEFAULT_PY}"
+if [[ ! -x "$PYTHON_BIN" ]]; then
+  echo "Python environment is not executable: $PYTHON_BIN" >&2
+  echo "Set KGFR_PYTHON to a Python installation containing torch." >&2
+  exit 2
+fi
+if ! "$PYTHON_BIN" -c 'import torch; print(f"[kinetic-gaussian] torch={torch.__version__} cuda={torch.cuda.is_available()}")'; then
+  echo "PyTorch import failed in $PYTHON_BIN" >&2
+  exit 3
+fi
 cd "$ROOT"
 
 "$PYTHON_BIN" -m unittest tests/test_conditional_model.py tests/test_local_conditioning.py
