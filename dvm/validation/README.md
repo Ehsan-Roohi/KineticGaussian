@@ -67,6 +67,9 @@ The selected profile writes under
 - fieldwise NRMSE and maximum absolute errors (`.csv`);
 - machine-readable provenance and interpretation guard (`.json`);
 - SHA-256 checksums.
+- a compact `m3_hardsphere_phi0p5_validation_bundle.zip` containing the
+  moments, figures, metrics, and provenance but excluding the large full-state
+  array, ready to upload for review.
 
 For a short CPU smoke test of the control flow, use a separate output root and
 small step count; the result is not a physical validation:

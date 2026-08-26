@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 
@@ -40,6 +42,14 @@ CASE = {
 def run(command: list[str], cwd: Path) -> None:
     print("[command]", " ".join(command), flush=True)
     subprocess.run(command, cwd=cwd, check=True)
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def main() -> None:
@@ -80,7 +90,10 @@ def main() -> None:
         "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
         "git_commit": git_commit,
     }
-    (outdir / "run_config.json").write_text(json.dumps(run_config, indent=2) + "\n", encoding="utf-8")
+    run_config_path = outdir / "run_config.json"
+    run_config_path.write_text(
+        json.dumps(run_config, indent=2) + "\n", encoding="utf-8"
+    )
 
     solver = repo_root / "dvm" / "src" / "dvm_bgk_normal_shock_conservative_hmom_densemicro.py"
     solver_command = [
@@ -125,6 +138,18 @@ def main() -> None:
         ],
         repo_root,
     )
+
+    bundle = outdir / "m3_hardsphere_phi0p5_validation_bundle.zip"
+    bundle_members = [run_config_path, moments, basic_figure]
+    bundle_members.extend(sorted(validation_dir.glob("*")))
+    with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for path in bundle_members:
+            if path.is_file():
+                archive.write(path, arcname=path.relative_to(outdir))
+    checksum = outdir / "m3_hardsphere_phi0p5_validation_bundle.sha256.txt"
+    checksum.write_text(f"{sha256(bundle)}  {bundle.name}\n", encoding="utf-8")
+    print(f"[bundle] {bundle}", flush=True)
+    print(f"[bundle-checksum] {checksum}", flush=True)
     print(f"[complete] DVM and JFM comparison: {outdir}", flush=True)
 
 
