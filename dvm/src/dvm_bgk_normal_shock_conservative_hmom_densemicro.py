@@ -159,6 +159,7 @@ def save_npz(
 
     data = {
         "x": x_scaled,
+        "x_tilde": x_mfp,
         "x_mfp": x_mfp,
         "rho": rho.detach().cpu().numpy(),
         "ux": ux.detach().cpu().numpy(),
@@ -235,10 +236,21 @@ def main():
     ap.add_argument("--temporal-min-step-fraction", type=float, default=0.5)
     ap.add_argument("--corr-iters", type=int, default=4)
     ap.add_argument("--x-chunk", type=int, default=64)
+    ap.add_argument(
+        "--viscosity-exponent",
+        type=float,
+        default=None,
+        help=(
+            "Use local tau=(T/T1)^phi*(p1/p). For hard-sphere viscosity use "
+            "--viscosity-exponent 0.5; omit for the historical constant-tau run."
+        ),
+    )
     ap.add_argument("--device", default="auto")
     ap.add_argument("--dtype", default="float32")
     args = ap.parse_args()
 
+    if args.viscosity_exponent is not None and args.viscosity_exponent < 0.0:
+        ap.error("--viscosity-exponent must be nonnegative")
     if args.temporal_required_checks < 0:
         ap.error("--temporal-required-checks must be nonnegative")
     if not 0.0 <= args.temporal_min_step_fraction <= 1.0:
@@ -255,6 +267,26 @@ def main():
 
     states = normal_shock_states(args.M1, args.gamma, args.rho1, args.T1)
     print("[states]", states, flush=True)
+    relaxation_model = (
+        "constant_tau_1"
+        if args.viscosity_exponent is None
+        else "local_tau_mu_over_p"
+    )
+    physics_metadata = {
+        "collision_model": np.array("BGK"),
+        "relaxation_model": np.array(relaxation_model),
+        "viscosity_exponent": np.array(
+            np.nan if args.viscosity_exponent is None else args.viscosity_exponent
+        ),
+        "rho_reference": np.array(args.rho1),
+        "temperature_reference": np.array(args.T1),
+        "coordinate_native": np.array("x_rho1_sqrt_RT1_over_mu1"),
+    }
+    print(
+        f"[collision] BGK, relaxation={relaxation_model}, "
+        f"phi={args.viscosity_exponent}",
+        flush=True,
+    )
 
     if args.grid_mode == "composite":
         grid_spec = CompositeGridSpec(
@@ -316,10 +348,14 @@ def main():
     )
 
     for step in range(1, args.steps+1):
-        # Coordinate is scaled by upstream mean free path, so collision time is 1.
+        # The native coordinate is x_tilde=x*rho1*sqrt(R*T1)/mu1, so tau1=1.
+        # With a viscosity exponent, tau varies locally as mu(T)/p.
         f = advance_bgk_chunked(
             f, ML, MR, v, v2, w, dx, dt,
             corr_iters=args.corr_iters, x_chunk=args.x_chunk,
+            viscosity_exponent=args.viscosity_exponent,
+            rho_ref=args.rho1,
+            temperature_ref=args.T1,
         )
 
         if step % args.center_every == 0:
@@ -370,9 +406,13 @@ def main():
                 f"{args.temporal_required_checks} converged={temporal.converged}",
                 flush=True,
             )
+            checkpoint_metadata = {
+                **temporal.metadata(step),
+                **physics_metadata,
+            }
             save_npz(
                 running_out, x_scaled, x_mfp, rho, ux, T, qx, sig, states,
-                args.xhalf_mfp, extra, temporal.metadata(step),
+                args.xhalf_mfp, extra, checkpoint_metadata,
             )
 
     rho, ux, T, qx, sig = moments_chunked(f, v, v2, w, args.x_chunk)
@@ -421,6 +461,7 @@ def main():
             _full_out,
             x=_np_cpu(x),
             x_scaled=_np_cpu(x_scaled),
+            x_tilde=_np_cpu(x_mfp),
             x_mfp=_np_cpu(x_mfp),
             f=_np_cpu(f),
             v=_np_cpu(v),
@@ -435,6 +476,7 @@ def main():
             states=np.array([states], dtype=object),
             grid_metadata_json=np.array(json.dumps(grid_info)),
             **temporal.metadata(args.steps),
+            **physics_metadata,
             **(
                 {
                     "vx_nodes": axis_nodes[0], "vy_nodes": axis_nodes[1], "vz_nodes": axis_nodes[2],
@@ -447,9 +489,13 @@ def main():
     except Exception as e:
         print("[fullstate skipped]", repr(e), flush=True)
 
+    final_metadata = {
+        **temporal.metadata(args.steps),
+        **physics_metadata,
+    }
     save_npz(
         args.out, x_scaled, x_mfp, rho, ux, T, qx, sig, states,
-        args.xhalf_mfp, extra, temporal.metadata(args.steps),
+        args.xhalf_mfp, extra, final_metadata,
     )
     plot_basic(args.out, args.fig)
 
