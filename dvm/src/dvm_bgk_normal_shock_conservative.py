@@ -224,14 +224,64 @@ def conservative_discrete_maxwellian_chunked(
     return result
 
 
-def advance_bgk_chunked(f, ML, MR, v, v2, w, dx, dt, corr_iters=4, x_chunk=64):
-    """Advance one upwind/BGK step with peak memory proportional to x_chunk."""
+def local_bgk_relaxation_time(
+    rho,
+    temperature,
+    viscosity_exponent=None,
+    rho_ref=1.0,
+    temperature_ref=1.0,
+):
+    """Return the nondimensional local BGK relaxation time.
+
+    The upstream relaxation time is the time unit.  For
+
+        mu / mu_ref = (T / T_ref)**phi,     tau = mu / p,
+
+    the nondimensional relaxation time is
+
+        tau / tau_ref = (T / T_ref)**phi * p_ref / p.
+
+    ``viscosity_exponent=None`` preserves the historical constant-tau solver.
+    """
+    if viscosity_exponent is None:
+        return torch.ones_like(temperature)
+    if viscosity_exponent < 0.0:
+        raise ValueError("viscosity_exponent must be nonnegative")
+    if rho_ref <= 0.0 or temperature_ref <= 0.0:
+        raise ValueError("reference density and temperature must be positive")
+
+    pressure = torch.clamp(rho * temperature, min=1.0e-30)
+    pressure_ref = rho_ref * temperature_ref
+    temperature_ratio = torch.clamp(temperature / temperature_ref, min=1.0e-30)
+    tau = temperature_ratio.pow(viscosity_exponent) * pressure_ref / pressure
+    return torch.clamp(tau, min=1.0e-12)
+
+
+def advance_bgk_chunked(
+    f,
+    ML,
+    MR,
+    v,
+    v2,
+    w,
+    dx,
+    dt,
+    corr_iters=4,
+    x_chunk=64,
+    viscosity_exponent=None,
+    rho_ref=1.0,
+    temperature_ref=1.0,
+):
+    """Advance one exact-relaxation upwind/BGK step.
+
+    Peak accelerator memory is proportional to ``x_chunk``.  When a viscosity
+    exponent is supplied, every spatial cell uses its local ``tau = mu/p``.
+    """
     nx = f.shape[0]
     output = torch.empty_like(f)
     positive = v[:, 0] > 0
     negative = v[:, 0] < 0
     nonnegative = v[:, 0] >= 0
-    relaxation = math.exp(-dt)
     for i0 in range(0, nx, x_chunk):
         i1 = min(nx, i0 + x_chunk)
         current = f[i0:i1]
@@ -253,6 +303,18 @@ def advance_bgk_chunked(f, ML, MR, v, v2, w, dx, dt, corr_iters=4, x_chunk=64):
         local_maxwellian = conservative_discrete_maxwellian(
             v, v2, w, rho, ux, temperature, niter=corr_iters
         )
+        if viscosity_exponent is None:
+            # Preserve the historical default path exactly.
+            relaxation = math.exp(-dt)
+        else:
+            tau = local_bgk_relaxation_time(
+                rho,
+                temperature,
+                viscosity_exponent=viscosity_exponent,
+                rho_ref=rho_ref,
+                temperature_ref=temperature_ref,
+            )
+            relaxation = torch.exp(-dt / tau)[:, None]
         updated = torch.clamp(
             local_maxwellian + (fstar - local_maxwellian) * relaxation,
             min=1.0e-30,
@@ -376,9 +438,21 @@ def main():
     ap.add_argument("--center-every", type=int, default=100)
     ap.add_argument("--save-every", type=int, default=3000)
     ap.add_argument("--corr-iters", type=int, default=4)
+    ap.add_argument(
+        "--viscosity-exponent",
+        type=float,
+        default=None,
+        help=(
+            "Use local tau=(T/T1)^phi*(p1/p); omit to preserve the historical "
+            "constant-tau=1 calculation"
+        ),
+    )
     ap.add_argument("--device", default="auto")
     ap.add_argument("--dtype", default="float32")
     args = ap.parse_args()
+
+    if args.viscosity_exponent is not None and args.viscosity_exponent < 0.0:
+        ap.error("--viscosity-exponent must be nonnegative")
 
     device = torch.device("cuda" if args.device == "auto" and torch.cuda.is_available() else args.device)
     dtype = torch.float64 if args.dtype == "float64" else torch.float32
@@ -436,7 +510,18 @@ def main():
         rho, ux, T, qx, sig = moments(fstar, v, v2, w)
         Mloc = conservative_discrete_maxwellian(v, v2, w, rho, ux, T, niter=args.corr_iters)
 
-        f = Mloc + (fstar - Mloc)*math.exp(-dt)
+        if args.viscosity_exponent is None:
+            relaxation = math.exp(-dt)
+        else:
+            tau = local_bgk_relaxation_time(
+                rho,
+                T,
+                viscosity_exponent=args.viscosity_exponent,
+                rho_ref=args.rho1,
+                temperature_ref=args.T1,
+            )
+            relaxation = torch.exp(-dt/tau)[:, None]
+        f = Mloc + (fstar - Mloc)*relaxation
         f = torch.clamp(f, min=1.0e-30)
         f[0, pos] = ML[pos]
         f[-1, neg] = MR[neg]

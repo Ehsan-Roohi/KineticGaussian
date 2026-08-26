@@ -29,3 +29,11 @@ for now so existing Unity job records and commands are not broken.
 
 The release gate and known limitations are documented in
 `../docs/REPRODUCIBILITY.md` and `../docs/RELEASE_CHECKLIST.md`.
+
+## Mach-3 external hard-sphere comparison
+
+The dedicated workflow in [`validation/README.md`](validation/README.md)
+uses local `tau=mu/p` with the hard-sphere exponent `phi=0.5`, then generates
+the Jadhav et al. JFM comparison figure and quantitative tables automatically.
+Separate Slurm entry points are provided for 80-GB and 48-GB GPUs.  This path
+does not alter the default constant-tau behavior used by historical runs.
