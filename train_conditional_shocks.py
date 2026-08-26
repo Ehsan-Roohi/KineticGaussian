@@ -31,11 +31,22 @@ def logf_loss_fn(pred: torch.Tensor, target: torch.Tensor, sample_w: torch.Tenso
 
 def model_from_config(cfg: dict) -> ConditionalPhaseGaussianMixture:
     model_cfg = cfg.get("model", {})
+    mach_basis = str(model_cfg.get("mach_basis", "legendre"))
+    mach_anchors = model_cfg.get("mach_anchors")
+    if mach_basis == "local_linear":
+        if not mach_anchors:
+            raise ValueError("model.mach_anchors is required for local_linear")
+        lo, hi = map(float, cfg["mach_bounds"])
+        if not hi > lo:
+            raise ValueError("mach_bounds must be increasing")
+        mach_anchors = [2.0 * (float(value) - lo) / (hi - lo) - 1.0 for value in mach_anchors]
     return ConditionalPhaseGaussianMixture(
         num_kernels=int(model_cfg.get("num_kernels", 512)),
         variant=str(model_cfg.get("variant", "xvx")),
         mach_degree=int(model_cfg.get("mach_degree", 2)),
         conditioning=str(model_cfg.get("conditioning", "all")),
+        mach_basis=mach_basis,
+        mach_anchors=mach_anchors,
         log_scale_min=float(model_cfg.get("log_scale_min", -6.0)),
         log_scale_max=float(model_cfg.get("log_scale_max", -0.7)),
         init_log_scale=float(model_cfg.get("init_log_scale", -2.4)),
@@ -172,6 +183,7 @@ def main() -> None:
     uniform_vel_frac = float(sampling_cfg.get("uniform_vel_frac", 0.15))
     mass_alpha = float(sampling_cfg.get("mass_alpha", 0.55))
     lambda_moment = float(train_cfg.get("lambda_moment", 0.0))
+    lambda_conditioning_smooth = float(train_cfg.get("lambda_conditioning_smooth", 0.0))
     moment_every = max(1, int(train_cfg.get("moment_every", 10)))
     moment_x_count = int(train_cfg.get("moment_x_count", 12))
     moment_keys = list(train_cfg.get("moment_keys", ["rho", "ux", "T", "qx", "sig", "M300"]))
@@ -184,7 +196,7 @@ def main() -> None:
     if start_step == 1 or not history_path.exists():
         with history_path.open("w", newline="", encoding="utf-8") as handle:
             csv.writer(handle).writerow(
-                ["step", "case", "loss_total", "loss_logf", "loss_moment", "loss_probe", "lr", "seconds"]
+                ["step", "case", "loss_total", "loss_logf", "loss_moment", "loss_conditioning", "loss_probe", "lr", "seconds"]
             )
 
     started = time.time()
@@ -216,7 +228,8 @@ def main() -> None:
                 uniform_frac=float(train_cfg.get("moment_uniform_vel_frac", 0.10)),
                 mass_alpha=float(train_cfg.get("moment_mass_alpha", 0.55)),
             )
-        loss = loss_logf + lambda_moment * loss_moment
+        loss_conditioning = model.conditioning_regularization()
+        loss = loss_logf + lambda_moment * loss_moment + lambda_conditioning_smooth * loss_conditioning
         loss.backward()
         if grad_clip > 0.0:
             torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
@@ -244,6 +257,7 @@ def main() -> None:
                 loss_value,
                 float(loss_logf.detach().cpu()),
                 float(loss_moment.detach().cpu()),
+                float(loss_conditioning.detach().cpu()),
                 probe_value,
                 optimizer.param_groups[0]["lr"],
                 time.time() - started,
