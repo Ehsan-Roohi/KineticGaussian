@@ -151,6 +151,43 @@ After all dependent jobs complete, summarize the held-out results with:
 python scripts/summarize_full_mach.py
 ```
 
+## Moment-guided component-Wasserstein prototype
+
+The MCWGO experiment tests whether independently fitted positive Gaussian
+representations can interpolate an unseen Mach state after component optimal
+transport. It does **not** claim that Gaussian-mixture optimal transport or OT
+for BGK is new. The prior-art boundary, limitations, and falsification criteria
+are recorded in [`docs/MCWGO_NOVELTY_AND_PROTOCOL.md`](docs/MCWGO_NOVELTY_AND_PROTOCOL.md).
+
+The five stages are independent anchor fits, Gaussian-component OT, a strict
+interior leave-one-Mach-out split, construction of four controlled decoders,
+and full held-out distribution/moment evaluation. Submit the configured M3 and
+M6 folds on Unity with:
+
+```bash
+bash scripts/unity_submit_mcwgo.sh /project/pi_roohie_umass_edu/BGK_shock
+```
+
+The launcher validates all nine authoritative shock archives, runs the
+software smoke test, executes the two GPU folds sequentially, and then creates:
+
+```text
+runs/mcwgo/summary/comparison.csv
+runs/mcwgo/summary/comparison.json
+runs/mcwgo/summary/comparison.png
+```
+
+To run a single fold directly:
+
+```bash
+python run_mcwgo_pipeline.py \
+  --config configs/mcwgo.example.json \
+  --holdout M3
+```
+
+The example configuration is production-sized and assumes a valid manifest;
+the CI smoke test uses tiny synthetic data and is not scientific evidence.
+
 ## Local validation
 
 ```bash
