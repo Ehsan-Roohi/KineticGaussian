@@ -19,6 +19,8 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
+      - name: Install Fortran compiler
+        run: sudo apt-get update && sudo apt-get install -y gfortran
       - name: Install CPU test environment
         run: |
           python -m pip install --upgrade pip
@@ -35,3 +37,7 @@ jobs:
           while IFS= read -r file; do
             bash -n "$file"
           done < <(git ls-files '*.sh' '*.slurm')
+      - name: Build and smoke-test cavity DVM
+        run: |
+          bash dvm/cavity/scripts/build.sh
+          bash dvm/cavity/scripts/run_case.sh dvm/cavity/inputs/smoke.in
