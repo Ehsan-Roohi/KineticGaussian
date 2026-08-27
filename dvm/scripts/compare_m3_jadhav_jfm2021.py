@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Compare an M3 BGK-DVM shock with digitized hard-sphere DSMC data.
+"""Compare an M3 relaxation-model DVM shock with hard-sphere DSMC data.
 
 The benchmark markers are from Fig. 6 of Jadhav, Gavasane & Agrawal,
 J. Fluid Mech. 929, A37 (2021), doi:10.1017/jfm.2021.858.  No horizontal
@@ -84,10 +84,22 @@ def load_dvm(path: Path) -> tuple[dict[str, np.ndarray], dict[str, object]]:
             if "relaxation_model" in data
             else "unrecorded"
         )
+        collision_model = (
+            scalar_string(data["collision_model"])
+            if "collision_model" in data
+            else "unrecorded"
+        )
+        prandtl = (
+            float(np.asarray(data["prandtl"]).reshape(()))
+            if "prandtl" in data
+            else (1.0 if collision_model.casefold() == "bgk" else math.nan)
+        )
         phi = float(np.asarray(data["viscosity_exponent"]).reshape(())) if "viscosity_exponent" in data else math.nan
         metadata = {
             "mach": mach,
             "states": states.tolist(),
+            "collision_model": collision_model,
+            "prandtl": prandtl,
             "relaxation_model": relaxation_model,
             "viscosity_exponent": phi,
             "input_file": str(path.resolve()),
@@ -162,8 +174,18 @@ def calculate_metrics(profile: dict[str, np.ndarray], benchmark: np.ndarray) -> 
 
 
 def plot_comparison(
-    profile: dict[str, np.ndarray], benchmark: np.ndarray, pdf_path: Path, png_path: Path
+    profile: dict[str, np.ndarray],
+    benchmark: np.ndarray,
+    metadata: dict[str, object],
+    pdf_path: Path,
+    png_path: Path,
 ) -> None:
+    collision_model = str(metadata["collision_model"])
+    prandtl = float(metadata["prandtl"])
+    if collision_model.casefold() == "shakhov":
+        present_label = rf"Shakhov-DVM, $Pr={prandtl:.4g}$, $\mu\propto T^{{1/2}}$ (present)"
+    else:
+        present_label = r"BGK-DVM, $Pr=1$, $\mu\propto T^{1/2}$ (present)"
     plt.rcParams.update(
         {
             "font.size": 9.5,
@@ -183,7 +205,7 @@ def plot_comparison(
             profile[key],
             color="#1f4e79",
             lw=2.2,
-            label=r"BGK-DVM, $\mu\propto T^{1/2}$ (present)",
+            label=present_label,
         )
         xb = np.asarray(benchmark[f"x_{key}"], dtype=float)
         yb = np.asarray(benchmark[key], dtype=float)
@@ -213,7 +235,7 @@ def plot_comparison(
         profile["T"],
         color="#1f4e79",
         lw=2.2,
-        label=r"BGK-DVM, $\mu\propto T^{1/2}$ (present)",
+        label=present_label,
     )
     orbit_mask = np.isfinite(benchmark["ux"]) & np.isfinite(benchmark["T"])
     ax.plot(
@@ -268,10 +290,38 @@ def main() -> None:
         default=repo_root / "dvm" / "validation" / "jadhav_jfm2021_m3_dsmc.csv",
     )
     parser.add_argument("--outdir", type=Path, required=True)
+    parser.add_argument(
+        "--expected-collision-model",
+        choices=("BGK", "Shakhov"),
+        help="Fail if the DVM metadata records a different collision model.",
+    )
+    parser.add_argument(
+        "--expected-prandtl",
+        type=float,
+        help="Fail if the DVM metadata records a different Prandtl number.",
+    )
     args = parser.parse_args()
 
     args.outdir.mkdir(parents=True, exist_ok=True)
     profile, metadata = load_dvm(args.dvm)
+    if args.expected_collision_model and (
+        str(metadata["collision_model"]).casefold()
+        != args.expected_collision_model.casefold()
+    ):
+        raise ValueError(
+            "Validation expected collision_model="
+            f"{args.expected_collision_model}; found {metadata['collision_model']!r}"
+        )
+    if args.expected_prandtl is not None and not math.isclose(
+        float(metadata["prandtl"]),
+        args.expected_prandtl,
+        rel_tol=0.0,
+        abs_tol=1.0e-12,
+    ):
+        raise ValueError(
+            f"Validation expected Pr={args.expected_prandtl}; "
+            f"found {metadata['prandtl']}"
+        )
     benchmark = load_benchmark(args.benchmark)
     metrics = calculate_metrics(profile, benchmark)
 
@@ -279,7 +329,7 @@ def main() -> None:
     png_path = args.outdir / "m3_jadhav_jfm2021_comparison.png"
     metrics_path = args.outdir / "m3_jadhav_jfm2021_metrics.csv"
     summary_path = args.outdir / "m3_jadhav_jfm2021_summary.json"
-    plot_comparison(profile, benchmark, pdf_path, png_path)
+    plot_comparison(profile, benchmark, metadata, pdf_path, png_path)
 
     with metrics_path.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(metrics[0]))
@@ -296,7 +346,9 @@ def main() -> None:
             "digitized_csv_sha256": sha256(args.benchmark),
         },
         "present_model": {
-            "collision_operator": "BGK (Pr=1)",
+            "collision_operator": (
+                f"{metadata['collision_model']} (Pr={float(metadata['prandtl']):.12g})"
+            ),
             "viscosity_law": "mu/mu1=(T/T1)^0.5",
             "relaxation_time": "tau/tau1=(T/T1)^0.5*(p1/p)",
             "input_sha256": sha256(args.dvm),
@@ -309,8 +361,9 @@ def main() -> None:
         },
         "metrics": metrics,
         "interpretation_guard": (
-            "This is a cross-collision-model comparison. Matching the hard-sphere "
-            "viscosity exponent does not turn the BGK operator into Boltzmann/DSMC."
+            "This is an external cross-operator comparison. Shakhov corrects the "
+            "monatomic Prandtl number, but it does not turn a relaxation model into "
+            "the Boltzmann hard-sphere collision operator used by DSMC."
         ),
     }
     summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

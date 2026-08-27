@@ -37,3 +37,8 @@ uses local `tau=mu/p` with the hard-sphere exponent `phi=0.5`, then generates
 the Jadhav et al. JFM comparison figure and quantitative tables automatically.
 Separate Slurm entry points are provided for 80-GB and 48-GB GPUs.  This path
 does not alter the default constant-tau behavior used by historical runs.
+
+The Shakhov extension on `agent/m3-shakhov-jfm-validation` preserves
+`mu/mu1=(T/T1)^0.5` and `tau/tau1=(T/T1)^0.5*(p1/p)`, sets `Pr=2/3`, and adds
+conservative heat-mode projection, exact two-rate collision relaxation, an
+A100-only Unity launcher, and automatic external-validation gates.

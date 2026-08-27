@@ -24,11 +24,33 @@ x/lambda0 = (5/4)*sqrt(pi/8)*x_tilde,
 and translates the present profiles so the velocity midpoint is at the origin.
 No horizontal scale is fitted.
 
-The present collision operator remains BGK with Pr=1.  Setting the hard-sphere
-viscosity exponent does not make it a Boltzmann or DSMC collision operator;
-the generated figure is therefore a transparent cross-model comparison.
+The original comparison branch uses BGK with Pr=1.  The production workflow
+on `agent/m3-shakhov-jfm-validation` instead uses the Shakhov operator with
+`Pr=2/3`, while retaining the same hard-sphere viscosity and relaxation laws.
+It therefore corrects the energy-transport defect of BGK but remains a model
+collision operator rather than the Boltzmann hard-sphere integral used by DSMC.
+
+The Shakhov collision step uses a discrete invariant projection and an exact
+two-rate update: stress and other non-heat modes decay with `exp(-dt/tau)`,
+whereas the heat-flux mode decays with `exp(-Pr*dt/tau)`.  Unit tests verify
+mass/momentum/energy conservation, target heat flux, the Prandtl relaxation
+rate, and the `Pr=1` BGK limit before the production run begins.
 
 ## Unity submission
+
+For the Shakhov/JFM production validation, use a dedicated checkout so the
+MCWGO array in the main checkout is unaffected.  The supported launcher is:
+
+```bash
+bash scripts/unity_submit_m3_shakhov_jfm.sh
+```
+
+It requests an 80-GB GPU and refuses to run unless PyTorch identifies the
+device as an NVIDIA A100.  Slurm sends email for BEGIN, END, FAIL, and
+TIME_LIMIT_80.  The default address is `roohie@umass.edu`; override it with
+`DVM_MAIL_USER` at submission time.
+
+The older BGK comparison can still be reproduced with the jobs below.
 
 From the repository root, update the validation branch and choose exactly one
 of the following jobs.  Both use the same physical and numerical resolution;
@@ -70,6 +92,14 @@ The selected profile writes under
 - a compact `m3_hardsphere_phi0p5_validation_bundle.zip` containing the
   moments, figures, metrics, and provenance but excluding the large full-state
   array, ready to upload for review.
+
+The Shakhov launcher writes an analogous
+`m3_shakhov_pr2over3_phi0p5_validation_bundle.zip`.  It additionally contains
+an explicit PASS/FAIL gate covering collision metadata, temporal convergence,
+mass/momentum/energy-flux constancy, and declared fieldwise NRMSE limits
+against the digitized JFM hard-sphere DSMC markers.  The bundle is written even
+when the external gate fails; a failed gate makes the Slurm job fail so the
+email notification cannot be mistaken for successful validation.
 
 For a short CPU smoke test of the control flow, use a separate output root and
 small step count; the result is not a physical validation:

@@ -21,6 +21,7 @@ from dvm_bgk_normal_shock_conservative import (
     conservative_discrete_maxwellian,
     conservative_discrete_maxwellian_chunked,
     advance_bgk_chunked,
+    advance_shakhov_chunked,
     find_crossing,
     recenter_f,
 )
@@ -32,7 +33,9 @@ from dvm_velocity_grid import (
 from dvm_temporal_convergence import TemporalConvergenceTracker
 
 
-def higher_moments(f, v, v2, w, rho, ux, T, qx, sig, chunk=64):
+def higher_moments(
+    f, v, v2, w, rho, ux, T, qx, sig, chunk=64, prandtl=1.0
+):
     """
     Higher-order diagnostics.
 
@@ -56,7 +59,7 @@ def higher_moments(f, v, v2, w, rho, ux, T, qx, sig, chunk=64):
         "qx_neq_discrete", "sig_neq_discrete",
         "mxxx", "Rxx_neq", "Rxx_closure",
         "skewx_neq", "kurtx_raw",
-        "Qxx_bgk", "Qx_bgk",
+        "Qxx_bgk", "Qx_bgk", "Qxx_collision", "Qx_collision",
         "mxxx_norm", "Rxx_neq_norm", "Rxx_closure_norm",
         "Qxx_norm", "Qx_norm",
     ]
@@ -106,9 +109,12 @@ def higher_moments(f, v, v2, w, rho, ux, T, qx, sig, chunk=64):
         # This is diagnostic only; for paper use both Rxx_neq and Rxx_closure.
         Rxx_closure = Rxx_neq - 7.0 * Ti * sig_neq_discrete
 
-        # BGK production terms for stress and heat flux modes.
+        # Legacy BGK production keys are retained for backward compatibility;
+        # the collision-generic keys include the selected Prandtl number.
         Qxx_bgk = -sig_neq_discrete
         Qx_bgk = -2.0 * qx_neq_discrete
+        Qxx_collision = -sig_neq_discrete
+        Qx_collision = -2.0 * prandtl * qx_neq_discrete
 
         skewx_neq = M300_neq / torch.clamp(rhoi * Ti**1.5, min=eps)
         kurtx_raw = M400_raw / torch.clamp(rhoi * Ti**2, min=eps)
@@ -117,7 +123,7 @@ def higher_moments(f, v, v2, w, rho, ux, T, qx, sig, chunk=64):
         Rxx_neq_norm = Rxx_neq / torch.clamp(rhoi * Ti**2, min=eps)
         Rxx_closure_norm = Rxx_closure / torch.clamp(rhoi * Ti**2, min=eps)
         Qxx_norm = Qxx_bgk / torch.clamp(rhoi * Ti, min=eps)
-        Qx_norm = Qx_bgk / torch.clamp(rhoi * Ti**1.5, min=eps)
+        Qx_norm = Qx_collision / torch.clamp(rhoi * Ti**1.5, min=eps)
 
         sl = slice(i0, i1)
         out["M300_neq"][sl] = M300_neq
@@ -139,6 +145,8 @@ def higher_moments(f, v, v2, w, rho, ux, T, qx, sig, chunk=64):
         out["kurtx_raw"][sl] = kurtx_raw
         out["Qxx_bgk"][sl] = Qxx_bgk
         out["Qx_bgk"][sl] = Qx_bgk
+        out["Qxx_collision"][sl] = Qxx_collision
+        out["Qx_collision"][sl] = Qx_collision
         out["mxxx_norm"][sl] = mxxx_norm
         out["Rxx_neq_norm"][sl] = Rxx_neq_norm
         out["Rxx_closure_norm"][sl] = Rxx_closure_norm
@@ -190,6 +198,11 @@ def save_npz(
 def plot_basic(path, out):
     z = np.load(path)
     x = z["x"]
+    collision_model = (
+        str(np.asarray(z["collision_model"]).reshape(()).item())
+        if "collision_model" in z
+        else "BGK"
+    )
     fig, axes = plt.subplots(5, 1, figsize=(9, 10.5), sharex=True)
     for ax, key, lab in zip(
         axes,
@@ -200,7 +213,9 @@ def plot_basic(path, out):
         ax.set_ylabel(lab)
         ax.grid(True, alpha=0.25)
     axes[-1].set_xlabel(r"scaled coordinate $x/(2L_\lambda)$")
-    fig.suptitle("Conservative DVM BGK normal shock with higher-moment diagnostics")
+    fig.suptitle(
+        f"Conservative DVM {collision_model} normal shock with higher-moment diagnostics"
+    )
     fig.tight_layout()
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out, dpi=300)
@@ -234,8 +249,22 @@ def main():
     ap.add_argument("--temporal-noneq-tol", type=float, default=0.0)
     ap.add_argument("--temporal-required-checks", type=int, default=0)
     ap.add_argument("--temporal-min-step-fraction", type=float, default=0.5)
+    ap.add_argument(
+        "--stop-when-converged",
+        action="store_true",
+        help="Stop at the first saved state that passes the temporal gate.",
+    )
     ap.add_argument("--corr-iters", type=int, default=4)
     ap.add_argument("--x-chunk", type=int, default=64)
+    ap.add_argument(
+        "--collision-model", choices=("bgk", "shakhov"), default="bgk"
+    )
+    ap.add_argument(
+        "--prandtl",
+        type=float,
+        default=1.0,
+        help="Prandtl number; use 2/3 for monatomic Shakhov calculations.",
+    )
     ap.add_argument(
         "--viscosity-exponent",
         type=float,
@@ -251,6 +280,10 @@ def main():
 
     if args.viscosity_exponent is not None and args.viscosity_exponent < 0.0:
         ap.error("--viscosity-exponent must be nonnegative")
+    if args.prandtl <= 0.0:
+        ap.error("--prandtl must be positive")
+    if args.collision_model == "bgk" and not np.isclose(args.prandtl, 1.0):
+        ap.error("BGK requires --prandtl 1; use --collision-model shakhov otherwise")
     if args.temporal_required_checks < 0:
         ap.error("--temporal-required-checks must be nonnegative")
     if not 0.0 <= args.temporal_min_step_fraction <= 1.0:
@@ -273,7 +306,10 @@ def main():
         else "local_tau_mu_over_p"
     )
     physics_metadata = {
-        "collision_model": np.array("BGK"),
+        "collision_model": np.array(
+            "Shakhov" if args.collision_model == "shakhov" else "BGK"
+        ),
+        "prandtl": np.array(args.prandtl),
         "relaxation_model": np.array(relaxation_model),
         "viscosity_exponent": np.array(
             np.nan if args.viscosity_exponent is None else args.viscosity_exponent
@@ -281,10 +317,22 @@ def main():
         "rho_reference": np.array(args.rho1),
         "temperature_reference": np.array(args.T1),
         "coordinate_native": np.array("x_rho1_sqrt_RT1_over_mu1"),
+        "viscosity_law": np.array("mu/mu1=(T/T1)^phi"),
+        "relaxation_law": np.array("tau/tau1=(T/T1)^phi*(p1/p)"),
+        "shakhov_discretization": np.array(
+            "invariant_projected_exact_heat_mode"
+            if args.collision_model == "shakhov"
+            else "not_applicable"
+        ),
     }
     print(
-        f"[collision] BGK, relaxation={relaxation_model}, "
-        f"phi={args.viscosity_exponent}",
+        f"[collision] {args.collision_model}, Pr={args.prandtl:.12g}, "
+        f"relaxation={relaxation_model}, phi={args.viscosity_exponent}",
+        flush=True,
+    )
+    print(
+        "[transport law] mu/mu1=(T/T1)^phi; "
+        "tau/tau1=(T/T1)^phi*(p1/p)",
         flush=True,
     )
 
@@ -347,16 +395,28 @@ def main():
         min_step=int(np.ceil(args.temporal_min_step_fraction * args.steps)),
     )
 
+    completed_step = 0
     for step in range(1, args.steps+1):
+        completed_step = step
         # The native coordinate is x_tilde=x*rho1*sqrt(R*T1)/mu1, so tau1=1.
         # With a viscosity exponent, tau varies locally as mu(T)/p.
-        f = advance_bgk_chunked(
-            f, ML, MR, v, v2, w, dx, dt,
-            corr_iters=args.corr_iters, x_chunk=args.x_chunk,
-            viscosity_exponent=args.viscosity_exponent,
-            rho_ref=args.rho1,
-            temperature_ref=args.T1,
-        )
+        if args.collision_model == "shakhov":
+            f = advance_shakhov_chunked(
+                f, ML, MR, v, v2, w, dx, dt,
+                prandtl=args.prandtl,
+                corr_iters=args.corr_iters, x_chunk=args.x_chunk,
+                viscosity_exponent=args.viscosity_exponent,
+                rho_ref=args.rho1,
+                temperature_ref=args.T1,
+            )
+        else:
+            f = advance_bgk_chunked(
+                f, ML, MR, v, v2, w, dx, dt,
+                corr_iters=args.corr_iters, x_chunk=args.x_chunk,
+                viscosity_exponent=args.viscosity_exponent,
+                rho_ref=args.rho1,
+                temperature_ref=args.T1,
+            )
 
         if step % args.center_every == 0:
             rho, ux, T, qx, sig = moments_chunked(f, v, v2, w, args.x_chunk)
@@ -384,7 +444,10 @@ def main():
 
             x_mfp = x.detach().cpu().numpy()
             x_scaled = x_mfp/(2.0*args.xhalf_mfp)
-            extra = higher_moments(f, v, v2, w, rho, ux, T, qx, sig)
+            extra = higher_moments(
+                f, v, v2, w, rho, ux, T, qx, sig,
+                chunk=args.x_chunk, prandtl=args.prandtl,
+            )
             temporal_entry = temporal.update(
                 step,
                 {
@@ -414,6 +477,12 @@ def main():
                 running_out, x_scaled, x_mfp, rho, ux, T, qx, sig, states,
                 args.xhalf_mfp, extra, checkpoint_metadata,
             )
+            if args.stop_when_converged and temporal.converged:
+                print(
+                    f"[temporal] stopping after certified convergence at step {step}",
+                    flush=True,
+                )
+                break
 
     rho, ux, T, qx, sig = moments_chunked(f, v, v2, w, args.x_chunk)
     xs = find_crossing(x, rho, rho_mid)
@@ -422,7 +491,10 @@ def main():
 
     x_mfp = x.detach().cpu().numpy()
     x_scaled = x_mfp/(2.0*args.xhalf_mfp)
-    extra = higher_moments(f, v, v2, w, rho, ux, T, qx, sig)
+    extra = higher_moments(
+        f, v, v2, w, rho, ux, T, qx, sig,
+        chunk=args.x_chunk, prandtl=args.prandtl,
+    )
 
 
     # -------------------------------------------------------------------------
@@ -475,7 +547,7 @@ def main():
             sig_raw=_np_cpu(sig),
             states=np.array([states], dtype=object),
             grid_metadata_json=np.array(json.dumps(grid_info)),
-            **temporal.metadata(args.steps),
+            **temporal.metadata(completed_step),
             **physics_metadata,
             **(
                 {
@@ -490,7 +562,7 @@ def main():
         print("[fullstate skipped]", repr(e), flush=True)
 
     final_metadata = {
-        **temporal.metadata(args.steps),
+        **temporal.metadata(completed_step),
         **physics_metadata,
     }
     save_npz(
