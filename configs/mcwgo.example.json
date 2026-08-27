@@ -1,0 +1,99 @@
+{
+  "description": "MCWGO leave-one-Mach-out prototype; replace manifest_path before running",
+  "manifest_path": "data/unity_full_mach_manifest.json",
+  "output_dir": "runs/mcwgo",
+  "device": "cuda",
+  "seed": 1234,
+  "holdout_cases": ["M3", "M6"],
+  "single_fit": {
+    "reuse_checkpoints": true,
+    "model": {
+      "num_kernels": 512,
+      "variant": "xvx",
+      "init_samples": 500000,
+      "log_scale_min": -6.0,
+      "log_scale_max": -0.7,
+      "init_log_scale": -2.4,
+      "init_log_amp": -7.0
+    },
+    "sampling": {
+      "f_floor": 1e-35,
+      "x_batch": 24,
+      "vel_per_x": 384,
+      "probe_x_batch": 12,
+      "probe_vel_per_x": 256,
+      "uniform_vel_frac": 0.15,
+      "mass_alpha": 0.55
+    },
+    "train": {
+      "steps": 80000,
+      "lr": 0.0005,
+      "center_lr_mult": 0.5,
+      "scale_lr_mult": 0.25,
+      "amp_lr_mult": 1.0,
+      "corr_lr_mult": 0.2,
+      "logf_loss": "huber",
+      "logf_error_clip": 20.0,
+      "lambda_moment": 0.1,
+      "moment_every": 10,
+      "moment_x_count": 12,
+      "moment_vel_count": 1536,
+      "moment_keys": ["rho", "ux", "T", "qx", "sig", "M300", "M400neq"],
+      "grad_clip": 1.0,
+      "eval_every": 1000,
+      "log_every": 100
+    }
+  },
+  "legacy_polynomial": {
+    "enabled": true,
+    "reuse_checkpoint": true,
+    "model": {
+      "num_kernels": 512,
+      "variant": "xvx",
+      "mach_degree": 3,
+      "conditioning": "all",
+      "init_samples": 500000,
+      "log_scale_min": -6.0,
+      "log_scale_max": -0.7,
+      "init_log_scale": -2.4,
+      "init_log_amp": -7.0
+    },
+    "train": {
+      "steps": 160000,
+      "lr": 0.0005,
+      "warmup_steps": 1000,
+      "min_lr_ratio": 0.05,
+      "lambda_moment": 0.1,
+      "moment_every": 10,
+      "moment_x_count": 12,
+      "moment_vel_count": 1536,
+      "moment_keys": ["rho", "ux", "T", "qx", "sig", "M300"],
+      "eval_every": 1000,
+      "log_every": 100,
+      "save_every": 2000,
+      "grad_clip": 1.0
+    }
+  },
+  "optimal_transport": {
+    "cost_device": "cuda",
+    "cost_chunk": 16,
+    "epsilon": 0.05,
+    "max_iter": 500,
+    "tolerance": 1e-8,
+    "max_components": 512,
+    "reuse_plans": true
+  },
+  "rbf": {
+    "length_scale": 1.5
+  },
+  "moment_projection": {
+    "length_scale": 1.5,
+    "profile_points": 2049
+  },
+  "evaluation": {
+    "moment_keys": ["rho", "ux", "T", "qx", "sig", "M300", "M400", "M400neq"],
+    "x_stride": 5,
+    "velocity_chunk": 4096,
+    "kernel_chunk": 128
+  }
+}
