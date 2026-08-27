@@ -276,7 +276,8 @@ def conservative_shakhov_heat_mode(
     invariant moments.  We project those residuals out in the span
     ``[1, v_x, |v|^2]`` (the transverse components vanish by quadrature
     symmetry), then rescale the mode so its discrete heat flux equals the
-    supplied ``qx`` exactly.  Consequently, adding ``(1-Pr) * heat_mode`` to
+    supplied nonequilibrium ``qx`` exactly.  Consequently, adding
+    ``(1-Pr) * heat_mode`` to
     the conservative discrete Maxwellian preserves mass, momentum, and energy
     while giving the Shakhov target heat flux ``(1-Pr) qx``.
     """
@@ -418,12 +419,18 @@ def advance_shakhov_chunked(
         if i1 == nx:
             fstar[-1, negative] = MR[negative]
 
-        rho, ux, temperature, qx, _ = moments(fstar, v, v2, w)
+        rho, ux, temperature, qx_raw, _ = moments(fstar, v, v2, w)
         local_maxwellian = conservative_discrete_maxwellian(
             v, v2, w, rho, ux, temperature, niter=corr_iters
         )
+        cx = v[None, :, 0] - ux[:, None]
+        c2 = cx**2 + v[None, :, 1]**2 + v[None, :, 2]**2
+        qx_equilibrium = 0.5 * torch.sum(
+            local_maxwellian * c2 * cx * w[None, :], dim=1
+        )
+        qx_nonequilibrium = qx_raw - qx_equilibrium
         heat_mode = conservative_shakhov_heat_mode(
-            v, v2, w, local_maxwellian, ux, temperature, qx
+            v, v2, w, local_maxwellian, ux, temperature, qx_nonequilibrium
         )
         tau = local_bgk_relaxation_time(
             rho,
