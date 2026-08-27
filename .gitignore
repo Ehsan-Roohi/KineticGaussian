@@ -20,6 +20,7 @@ configs/generalization/ablation_generated/
 configs/generalization/full_mach_generated/
 configs/dvm_jcp_generated/
 dvm/audit/
+dvm/cavity/bin/
 *.pt
 *.out
 *.err

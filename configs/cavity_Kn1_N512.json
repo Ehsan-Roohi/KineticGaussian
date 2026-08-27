@@ -1,0 +1,10 @@
+{
+  "run_name": "CAVITY_Kn1_moment2d_N512",
+  "data_path": "data/cavity/Kn1/cavity_dvm_moments.dat",
+  "output_dir": "runs",
+  "device": "cuda",
+  "seed": 1234,
+  "keys": ["RHO", "U", "V", "T", "QX", "QY", "THETAX", "THETAY", "THETAZ", "SIGXX", "SIGYY", "SIGXY", "M3X", "M3Y", "SX", "SY", "M4X", "M4Y", "KX", "KY"],
+  "model": {"num_kernels": 512, "init_log_scale": -2.45},
+  "train": {"steps": 100000, "batch": 4096, "lr": 0.0007, "grad_clip": 1.0, "log_every": 100, "save_every": 2000}
+}

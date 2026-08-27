@@ -1,6 +1,8 @@
 # KineticGaussian
 
-Positive, compact Gaussian representations of rarefied shock distributions, with a strict leave-one-Mach-out experiment for flow-level generalization.
+Positive, compact Gaussian representations of rarefied shock distributions and shared-support
+Gaussian maps for rarefied lid-driven-cavity fields, with explicit fitted-state, matched-storage,
+and whole-state generalization tests.
 
 > **Development status:** pre-release research software. The lightweight tests
 > and synthetic smoke workflow are reproducible from a clean clone. Large Unity
@@ -27,12 +29,15 @@ The smoke output is a software check, not a scientific result.
 ## Repository map
 
 - `kgfr/`: reusable Gaussian-representation models, data loading, moments, and plotting;
-- `configs/`: hand-written single-case examples;
+- `configs/`: paper-aligned shock and cavity configurations;
 - `scripts/` and `slurm/`: generalization experiment generation and Unity launchers;
-- `baselines/`: matched-storage DVM baseline;
-- `dvm/`: reference solvers and the high-Mach certification campaign;
+- `baselines/`: matched-storage shock and cavity controls;
+- `dvm/`: shock reference solvers, cavity Shakhov-DVM source, and convergence campaigns;
 - `tests/`: unit and synthetic end-to-end tests;
 - `docs/`: reproducibility rules and the scientific release checklist.
+
+The exact code map for the Computers & Fluids submission is in
+[`docs/COMPUTERS_AND_FLUIDS_REPRODUCIBILITY.md`](docs/COMPUTERS_AND_FLUIDS_REPRODUCIBILITY.md).
 
 ## Main generalization question
 
