@@ -13,7 +13,7 @@ import zipfile
 from pathlib import Path
 
 
-PROFILE = {"name": "a100-80gb", "x_chunk": 256}
+DEFAULT_PROFILE = {"name": "a100-80gb", "x_chunk": 256}
 CASE = {
     "mach": 3.0,
     "gamma": 5.0 / 3.0,
@@ -63,14 +63,21 @@ def main() -> None:
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--max-steps", type=int, default=CASE["max_steps"])
+    parser.add_argument("--profile-name", default=DEFAULT_PROFILE["name"])
+    parser.add_argument("--x-chunk", type=int, default=DEFAULT_PROFILE["x_chunk"])
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
+    if args.x_chunk <= 0:
+        parser.error("--x-chunk must be positive")
+    if not args.profile_name or "/" in args.profile_name:
+        parser.error("--profile-name must be a nonempty directory name")
+    profile = {"name": args.profile_name, "x_chunk": args.x_chunk}
 
     repo_root = Path(__file__).resolve().parents[2]
     output_root = args.output_root.expanduser()
     if not output_root.is_absolute():
         output_root = repo_root / output_root
-    outdir = output_root.resolve() / "m3_shakhov_pr2over3_phi0p5" / PROFILE["name"]
+    outdir = output_root.resolve() / "m3_shakhov_pr2over3_phi0p5" / profile["name"]
     outdir.mkdir(parents=True, exist_ok=True)
 
     moments = outdir / "m3_shakhov_pr2over3_phi0p5_moments.npz"
@@ -87,7 +94,7 @@ def main() -> None:
     run_config = {
         **CASE,
         "max_steps": args.max_steps,
-        "profile": PROFILE,
+        "profile": profile,
         "device": args.device,
         "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
         "slurm_job_name": os.environ.get("SLURM_JOB_NAME"),
@@ -144,7 +151,7 @@ def main() -> None:
         "--temporal-min-step-fraction", str(CASE["temporal_min_step_fraction"]),
         "--stop-when-converged",
         "--corr-iters", str(CASE["corr_iters"]),
-        "--x-chunk", str(PROFILE["x_chunk"]),
+        "--x-chunk", str(profile["x_chunk"]),
         "--device", args.device,
         "--dtype", CASE["dtype"],
     ]

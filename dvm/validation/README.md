@@ -47,16 +47,18 @@ after repair, the four-moment residual, and the normalized heat-flux change.
 ## Unity submission
 
 For the Shakhov/JFM production validation, use a dedicated checkout so the
-MCWGO array in the main checkout is unaffected.  The supported launcher is:
+MCWGO array in the main checkout is unaffected.  The default launcher now uses
+the ordinary Unity GPU pool, requests one GPU without an A100/80-GB constraint,
+and uses `x_chunk=64` so the same solver state fits standard devices:
 
 ```bash
 bash scripts/unity_submit_m3_shakhov_jfm.sh
 ```
 
-It requests an 80-GB GPU and refuses to run unless PyTorch identifies the
-device as an NVIDIA A100.  Slurm sends email for BEGIN, END, FAIL, and
-TIME_LIMIT_80.  The default address is `roohie@umass.edu`; override it with
-`DVM_MAIL_USER` at submission time.
+Slurm sends email for BEGIN, END, FAIL, and TIME_LIMIT_80.  The default address
+is `roohie@umass.edu`; override it with `DVM_MAIL_USER` at submission time.
+The legacy A100 profile remains available only by explicitly setting
+`DVM_PRODUCTION_SLURM=slurm/m3_shakhov_jfm_a100.slurm`.
 
 After a prior fullstate is available, the preferred repair-validation launcher
 first replays one production step on that fullstate.  The complete M3 run starts
@@ -66,6 +68,16 @@ only when the positivity audit passes:
 bash scripts/unity_submit_m3_shakhov_repair_validation.sh \
   /absolute/path/to/m3_shakhov_pr2over3_phi0p5_moments_fullstate.npz
 ```
+
+If a successful repair preflight already exists in the results tree, submit
+only the standard-GPU production run with:
+
+```bash
+bash scripts/unity_submit_m3_shakhov_standard_production.sh
+```
+
+This launcher locates the newest passing preflight report, refuses a failed or
+missing report, and then submits `slurm/m3_shakhov_jfm_standard_gpu.slurm`.
 
 The older BGK comparison can still be reproduced with the jobs below.
 

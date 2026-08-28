@@ -10,6 +10,7 @@ REPO_ROOT=${KGFR_REPO_ROOT:-/project/pi_roohie_umass_edu/github_sync/KineticGaus
 RESULTS_BASE=${KGFR_RESULTS_BASE:-/project/pi_roohie_umass_edu/KineticGaussian_results}
 MAIL_USER=${DVM_MAIL_USER:-roohie@umass.edu}
 PREFLIGHT_SLURM=${DVM_PREFLIGHT_SLURM:-slurm/m3_shakhov_repair_preflight_standard_gpu.slurm}
+PRODUCTION_SLURM=${DVM_PRODUCTION_SLURM:-slurm/m3_shakhov_jfm_standard_gpu.slurm}
 PREFLIGHT_ONLY=${DVM_PREFLIGHT_ONLY:-0}
 FULLSTATE=$1
 RUN_TAG=${DVM_RUN_TAG:-$(date -u +%Y%m%dT%H%M%SZ)}
@@ -38,9 +39,13 @@ if [[ ! -f "$PREFLIGHT_SLURM" ]]; then
   echo "Preflight Slurm file not found: $PREFLIGHT_SLURM" >&2
   exit 6
 fi
+if [[ ! -f "$PRODUCTION_SLURM" ]]; then
+  echo "Production Slurm file not found: $PRODUCTION_SLURM" >&2
+  exit 7
+fi
 if [[ "$PREFLIGHT_ONLY" != 0 && "$PREFLIGHT_ONLY" != 1 ]]; then
   echo "DVM_PREFLIGHT_ONLY must be 0 or 1; found: $PREFLIGHT_ONLY" >&2
-  exit 7
+  exit 8
 fi
 
 PREFLIGHT_JOB=$(
@@ -71,7 +76,7 @@ PRODUCTION_JOB=$(
     --mail-user="$MAIL_USER" \
     --mail-type=BEGIN,END,FAIL,TIME_LIMIT_80 \
     --export=ALL,KGFR_REPO_ROOT="$REPO_ROOT",KGFR_RESULTS_ROOT="$OUTPUT_ROOT" \
-    slurm/m3_shakhov_jfm_a100.slurm
+    "$PRODUCTION_SLURM"
 )
 
 echo "[preflight_job] $PREFLIGHT_JOB"
@@ -81,6 +86,7 @@ echo "[repo] $REPO_ROOT"
 echo "[commit] $(git rev-parse HEAD)"
 echo "[source_fullstate] $FULLSTATE"
 echo "[preflight_slurm] $PREFLIGHT_SLURM"
+echo "[production_slurm] $PRODUCTION_SLURM"
 echo "[preflight_report] $PREFLIGHT_REPORT"
 echo "[output_root] $OUTPUT_ROOT"
 echo "[watch] squeue -j $PREFLIGHT_JOB,$PRODUCTION_JOB -o '%.18i %.24j %.12T %.12M %.12l %.30R'"
