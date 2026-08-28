@@ -15,6 +15,7 @@ from dvm_bgk_normal_shock_conservative import (
     exact_shakhov_relaxation,
     make_vgrid,
     moments,
+    positive_conservative_moment_reprojection,
     state_maxwellian,
 )
 
@@ -117,6 +118,55 @@ class ConservativeShakhovTests(unittest.TestCase):
         )
         expected = self.M + (self.f - self.M) * torch.exp(-dt / tau)[:, None]
         torch.testing.assert_close(updated, expected, rtol=0.0, atol=0.0)
+
+    def test_positive_reprojection_is_identity_when_no_flooring_is_needed(self):
+        repaired, diagnostics = positive_conservative_moment_reprojection(
+            self.f,
+            self.v,
+            self.v2,
+            self.w,
+            self.rho,
+            self.ux,
+            self.T,
+        )
+        torch.testing.assert_close(repaired, self.f, rtol=0.0, atol=0.0)
+        self.assertEqual(int(diagnostics["negative_entry_count"]), 0)
+        self.assertEqual(int(diagnostics["floor_repair_entry_count"]), 0)
+        self.assertEqual(int(diagnostics["repaired_cell_count"]), 0)
+
+    def test_positive_reprojection_restores_invariants_after_tail_flooring(self):
+        candidate = self.M + 8.0 * self.heat_mode
+        self.assertLess(float(torch.min(candidate)), 0.0)
+
+        repaired, diagnostics = positive_conservative_moment_reprojection(
+            candidate,
+            self.v,
+            self.v2,
+            self.w,
+            self.M_rho,
+            self.M_ux,
+            self.M_T,
+            newton_iterations=8,
+        )
+        rho, ux, temperature, _, _ = moments(
+            repaired, self.v, self.v2, self.w
+        )
+        self.assertGreater(float(torch.min(repaired)), 0.0)
+        self.assertGreater(int(diagnostics["negative_entry_count"]), 0)
+        self.assertGreater(int(diagnostics["repaired_cell_count"]), 0)
+        torch.testing.assert_close(rho, self.M_rho, rtol=2.0e-10, atol=2.0e-12)
+        torch.testing.assert_close(ux, self.M_ux, rtol=2.0e-10, atol=2.0e-12)
+        torch.testing.assert_close(
+            temperature, self.M_T, rtol=2.0e-10, atol=2.0e-12
+        )
+        self.assertLess(
+            float(
+                diagnostics[
+                    "maximum_post_repair_invariant_relative_error"
+                ]
+            ),
+            2.0e-10,
+        )
 
 
 if __name__ == "__main__":

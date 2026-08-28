@@ -222,6 +222,95 @@ def plot_basic(path, out):
     print(f"[plot] {out}", flush=True)
 
 
+def new_shakhov_positivity_diagnostics(device, dtype):
+    """Create accelerator-resident cumulative diagnostics for Shakhov repair."""
+    return {
+        "candidate_entry_count": 0,
+        "collision_cell_count": 0,
+        "negative_entry_count": torch.zeros((), device=device, dtype=torch.int64),
+        "floor_repair_entry_count": torch.zeros(
+            (), device=device, dtype=torch.int64
+        ),
+        "repaired_cell_count": torch.zeros((), device=device, dtype=torch.int64),
+        "minimum_unrepaired_value": torch.full(
+            (), float("inf"), device=device, dtype=dtype
+        ),
+        "maximum_pre_repair_invariant_relative_error": torch.zeros(
+            (), device=device, dtype=dtype
+        ),
+        "maximum_post_repair_invariant_relative_error": torch.zeros(
+            (), device=device, dtype=dtype
+        ),
+        "maximum_repair_heat_flux_relative_change": torch.zeros(
+            (), device=device, dtype=dtype
+        ),
+    }
+
+
+def shakhov_positivity_metadata(diagnostics):
+    """Convert cumulative accelerator diagnostics into NPZ-safe scalars."""
+    if diagnostics is None:
+        return {}
+
+    def value(key):
+        item = diagnostics[key]
+        if isinstance(item, torch.Tensor):
+            return item.detach().cpu().item()
+        return item
+
+    candidate_entries = int(value("candidate_entry_count"))
+    collision_cells = int(value("collision_cell_count"))
+    negative_entries = int(value("negative_entry_count"))
+    floor_entries = int(value("floor_repair_entry_count"))
+    repaired_cells = int(value("repaired_cell_count"))
+    return {
+        "shakhov_positivity_method": np.array(
+            "floor_then_exponential_moment_reprojection"
+        ),
+        "shakhov_candidate_entry_count": np.array(candidate_entries),
+        "shakhov_collision_cell_count": np.array(collision_cells),
+        "shakhov_negative_entry_count": np.array(negative_entries),
+        "shakhov_floor_repair_entry_count": np.array(floor_entries),
+        "shakhov_repaired_cell_count": np.array(repaired_cells),
+        "shakhov_negative_entry_fraction": np.array(
+            negative_entries / max(candidate_entries, 1)
+        ),
+        "shakhov_floor_repair_entry_fraction": np.array(
+            floor_entries / max(candidate_entries, 1)
+        ),
+        "shakhov_repaired_cell_fraction": np.array(
+            repaired_cells / max(collision_cells, 1)
+        ),
+        "shakhov_minimum_unrepaired_value": np.array(
+            float(value("minimum_unrepaired_value"))
+        ),
+        "shakhov_maximum_pre_repair_invariant_relative_error": np.array(
+            float(value("maximum_pre_repair_invariant_relative_error"))
+        ),
+        "shakhov_maximum_post_repair_invariant_relative_error": np.array(
+            float(value("maximum_post_repair_invariant_relative_error"))
+        ),
+        "shakhov_maximum_repair_heat_flux_relative_change": np.array(
+            float(value("maximum_repair_heat_flux_relative_change"))
+        ),
+    }
+
+
+def recenter_metadata(diagnostics):
+    return {
+        "recenter_count": np.array(diagnostics["count"]),
+        "recenter_cumulative_signed_shift": np.array(
+            diagnostics["cumulative_signed_shift"]
+        ),
+        "recenter_cumulative_absolute_shift": np.array(
+            diagnostics["cumulative_absolute_shift"]
+        ),
+        "recenter_maximum_absolute_shift": np.array(
+            diagnostics["maximum_absolute_shift"]
+        ),
+    }
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="ref/standing_M2_conservative_hmom_dvm.npz")
@@ -320,7 +409,7 @@ def main():
         "viscosity_law": np.array("mu/mu1=(T/T1)^phi"),
         "relaxation_law": np.array("tau/tau1=(T/T1)^phi*(p1/p)"),
         "shakhov_discretization": np.array(
-            "invariant_projected_exact_heat_mode"
+            "invariant_projected_exact_heat_mode_with_positive_conservative_repair"
             if args.collision_model == "shakhov"
             else "not_applicable"
         ),
@@ -394,6 +483,27 @@ def main():
         required_consecutive_checks=args.temporal_required_checks,
         min_step=int(np.ceil(args.temporal_min_step_fraction * args.steps)),
     )
+    positivity_diagnostics = (
+        new_shakhov_positivity_diagnostics(device, dtype)
+        if args.collision_model == "shakhov"
+        else None
+    )
+    shift_diagnostics = {
+        "count": 0,
+        "cumulative_signed_shift": 0.0,
+        "cumulative_absolute_shift": 0.0,
+        "maximum_absolute_shift": 0.0,
+    }
+
+    def record_recenter(shift):
+        if abs(shift) <= 1.0e-10:
+            return
+        shift_diagnostics["count"] += 1
+        shift_diagnostics["cumulative_signed_shift"] += float(shift)
+        shift_diagnostics["cumulative_absolute_shift"] += abs(float(shift))
+        shift_diagnostics["maximum_absolute_shift"] = max(
+            shift_diagnostics["maximum_absolute_shift"], abs(float(shift))
+        )
 
     completed_step = 0
     for step in range(1, args.steps+1):
@@ -408,6 +518,7 @@ def main():
                 viscosity_exponent=args.viscosity_exponent,
                 rho_ref=args.rho1,
                 temperature_ref=args.T1,
+                positivity_diagnostics=positivity_diagnostics,
             )
         else:
             f = advance_bgk_chunked(
@@ -422,6 +533,7 @@ def main():
             rho, ux, T, qx, sig = moments_chunked(f, v, v2, w, args.x_chunk)
             xs = find_crossing(x, rho, rho_mid)
             if abs(xs) > 1.0e-10:
+                record_recenter(xs)
                 f = recenter_f(f, x, xs, ML, MR)
 
         if step == 1 or step % args.save_every == 0 or step == args.steps:
@@ -469,9 +581,26 @@ def main():
                 f"{args.temporal_required_checks} converged={temporal.converged}",
                 flush=True,
             )
+            positivity_metadata = shakhov_positivity_metadata(
+                positivity_diagnostics
+            )
+            if positivity_metadata:
+                print(
+                    "[positivity] "
+                    f"negative_entries={int(positivity_metadata['shakhov_negative_entry_count'])} "
+                    f"floor_entries={int(positivity_metadata['shakhov_floor_repair_entry_count'])} "
+                    f"repaired_cells={int(positivity_metadata['shakhov_repaired_cell_count'])} "
+                    f"min_candidate={float(positivity_metadata['shakhov_minimum_unrepaired_value']):.3e} "
+                    f"pre_inv={float(positivity_metadata['shakhov_maximum_pre_repair_invariant_relative_error']):.3e} "
+                    f"post_inv={float(positivity_metadata['shakhov_maximum_post_repair_invariant_relative_error']):.3e} "
+                    f"q_change={float(positivity_metadata['shakhov_maximum_repair_heat_flux_relative_change']):.3e}",
+                    flush=True,
+                )
             checkpoint_metadata = {
                 **temporal.metadata(step),
                 **physics_metadata,
+                **positivity_metadata,
+                **recenter_metadata(shift_diagnostics),
             }
             save_npz(
                 running_out, x_scaled, x_mfp, rho, ux, T, qx, sig, states,
@@ -486,6 +615,7 @@ def main():
 
     rho, ux, T, qx, sig = moments_chunked(f, v, v2, w, args.x_chunk)
     xs = find_crossing(x, rho, rho_mid)
+    record_recenter(xs)
     f = recenter_f(f, x, xs, ML, MR)
     rho, ux, T, qx, sig = moments_chunked(f, v, v2, w, args.x_chunk)
 
@@ -549,6 +679,8 @@ def main():
             grid_metadata_json=np.array(json.dumps(grid_info)),
             **temporal.metadata(completed_step),
             **physics_metadata,
+            **shakhov_positivity_metadata(positivity_diagnostics),
+            **recenter_metadata(shift_diagnostics),
             **(
                 {
                     "vx_nodes": axis_nodes[0], "vy_nodes": axis_nodes[1], "vz_nodes": axis_nodes[2],
@@ -564,6 +696,8 @@ def main():
     final_metadata = {
         **temporal.metadata(completed_step),
         **physics_metadata,
+        **shakhov_positivity_metadata(positivity_diagnostics),
+        **recenter_metadata(shift_diagnostics),
     }
     save_npz(
         args.out, x_scaled, x_mfp, rho, ux, T, qx, sig, states,

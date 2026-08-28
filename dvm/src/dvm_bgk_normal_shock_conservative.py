@@ -349,6 +349,151 @@ def exact_shakhov_relaxation(
     )
 
 
+def positive_conservative_moment_reprojection(
+    candidate,
+    v,
+    v2,
+    w,
+    rho_target,
+    ux_target,
+    temperature_target,
+    floor=None,
+    newton_iterations=4,
+    maximum_exponent_step=0.5,
+):
+    """Repair tiny Shakhov tail values without changing collision invariants.
+
+    A Shakhov update is not a convex combination and can therefore place a
+    small number of deep-tail values below the numerical floor.  A plain
+    ``clamp`` silently changes mass, momentum, and energy at every time step.
+    Here only affected spatial cells are floored and then exponentially tilted,
+
+        f_repaired = max(f_candidate, floor) exp(a + b v_x + c |v|^2),
+
+    until their discrete mass, x-momentum, and energy match the pre-collision
+    targets.  The exponential form remains strictly positive.  Cells that do
+    not require flooring are returned bit-for-bit unchanged.
+
+    The returned diagnostics are accelerator tensors so a production caller
+    can accumulate them without synchronizing after every spatial chunk.
+    """
+    if candidate.ndim != 2:
+        raise ValueError("candidate must have shape (nx, nv)")
+    if candidate.shape[1] != v.shape[0]:
+        raise ValueError("velocity dimension does not match candidate")
+    if floor is None:
+        floor = torch.finfo(candidate.dtype).tiny
+    if floor <= 0.0:
+        raise ValueError("floor must be positive")
+    if newton_iterations < 1:
+        raise ValueError("newton_iterations must be positive")
+    if maximum_exponent_step <= 0.0:
+        raise ValueError("maximum_exponent_step must be positive")
+
+    rho_target = rho_target.to(device=v.device, dtype=v.dtype)
+    ux_target = ux_target.to(device=v.device, dtype=v.dtype)
+    temperature_target = torch.clamp(
+        temperature_target.to(device=v.device, dtype=v.dtype), min=1.0e-10
+    )
+    psi = torch.stack((torch.ones_like(v2), v[:, 0], v2), dim=0)
+    target = torch.stack(
+        (
+            rho_target,
+            rho_target * ux_target,
+            rho_target * (ux_target**2 + 3.0 * temperature_target),
+        ),
+        dim=1,
+    )
+
+    floor_mask = candidate < floor
+    repair_cells = torch.any(floor_mask, dim=1)
+    selected = torch.clamp(candidate[repair_cells], min=floor)
+    selected_target = target[repair_cells]
+
+    def invariant_moments(distribution):
+        return torch.einsum("iv,av,v->ia", distribution, psi, w)
+
+    pre_residual = invariant_moments(selected) - selected_target
+    for _ in range(newton_iterations):
+        weighted = selected * w[None, :]
+        current = torch.einsum("iv,av->ia", weighted, psi)
+        residual = current - selected_target
+        gram = torch.einsum("iv,av,bv->iab", weighted, psi, psi)
+        coefficients = torch.linalg.solve(
+            gram, residual.unsqueeze(-1)
+        ).squeeze(-1)
+        exponent_step = -torch.einsum("ia,av->iv", coefficients, psi)
+        largest_step = torch.amax(torch.abs(exponent_step), dim=1)
+        step_scale = torch.clamp(
+            maximum_exponent_step
+            / torch.clamp(largest_step, min=torch.finfo(v.dtype).tiny),
+            max=1.0,
+        )
+        selected = selected * torch.exp(exponent_step * step_scale[:, None])
+
+    # Density scaling is positive and leaves the repaired mean velocity and
+    # temperature unchanged while removing the final scalar roundoff residual.
+    selected_mass = torch.sum(selected * w[None, :], dim=1)
+    selected = selected * (
+        selected_target[:, 0]
+        / torch.clamp(selected_mass, min=torch.finfo(v.dtype).tiny)
+    )[:, None]
+    post_residual = invariant_moments(selected) - selected_target
+
+    repaired = candidate.clone()
+    repaired[repair_cells] = selected
+
+    scale = torch.stack(
+        (
+            rho_target,
+            rho_target
+            * (torch.abs(ux_target) + torch.sqrt(temperature_target)),
+            rho_target * (ux_target**2 + 3.0 * temperature_target),
+        ),
+        dim=1,
+    )[repair_cells]
+    tiny = torch.finfo(v.dtype).tiny
+    pre_relative = torch.abs(pre_residual) / torch.clamp(scale, min=tiny)
+    post_relative = torch.abs(post_residual) / torch.clamp(scale, min=tiny)
+
+    # Quantify how much the positivity repair perturbs heat flux.  This is not
+    # used to enforce invariants; it is an audit of whether the repair remains
+    # confined to numerically negligible velocity tails.
+    selected_ux = ux_target[repair_cells]
+    selected_temperature = temperature_target[repair_cells]
+    selected_rho = rho_target[repair_cells]
+    cx = v[None, :, 0] - selected_ux[:, None]
+    c2 = cx**2 + v[None, :, 1]**2 + v[None, :, 2]**2
+    q_candidate = 0.5 * torch.sum(
+        candidate[repair_cells] * c2 * cx * w[None, :], dim=1
+    )
+    q_repaired = 0.5 * torch.sum(selected * c2 * cx * w[None, :], dim=1)
+    q_scale = torch.clamp(
+        selected_rho * selected_temperature**1.5, min=tiny
+    )
+    heat_flux_change = torch.abs(q_repaired - q_candidate) / q_scale
+
+    zero = candidate.new_zeros(1)
+    diagnostics = {
+        "candidate_entry_count": candidate.numel(),
+        "collision_cell_count": candidate.shape[0],
+        "negative_entry_count": torch.sum(candidate < 0.0),
+        "floor_repair_entry_count": torch.sum(floor_mask),
+        "repaired_cell_count": torch.sum(repair_cells),
+        "minimum_unrepaired_value": torch.amin(candidate),
+        "maximum_pre_repair_invariant_relative_error": torch.max(
+            torch.cat((zero, pre_relative.reshape(-1)))
+        ),
+        "maximum_post_repair_invariant_relative_error": torch.max(
+            torch.cat((zero, post_relative.reshape(-1)))
+        ),
+        "maximum_repair_heat_flux_relative_change": torch.max(
+            torch.cat((zero, heat_flux_change.reshape(-1)))
+        ),
+    }
+    return repaired, diagnostics
+
+
 def advance_shakhov_chunked(
     f,
     ML,
@@ -364,6 +509,7 @@ def advance_shakhov_chunked(
     viscosity_exponent=0.5,
     rho_ref=1.0,
     temperature_ref=1.0,
+    positivity_diagnostics=None,
 ):
     """Advance one conservative upwind/Shakhov step.
 
@@ -413,7 +559,13 @@ def advance_shakhov_chunked(
             (current - left) / dx,
             (right - current) / dx,
         )
-        fstar = torch.clamp(current - dt * v[None, :, 0] * derivative, min=1.0e-30)
+        # The first-order upwind step is a convex combination under the stated
+        # CFL condition.  Preserve its positive deep tail instead of repeatedly
+        # lifting every value to the historical 1e-30 diagnostic floor.
+        fstar = torch.clamp(
+            current - dt * v[None, :, 0] * derivative,
+            min=torch.finfo(f.dtype).tiny,
+        )
         if i0 == 0:
             fstar[0, positive] = ML[positive]
         if i1 == nx:
@@ -447,7 +599,40 @@ def advance_shakhov_chunked(
             dt,
             prandtl,
         )
-        updated = torch.clamp(updated_unclipped, min=1.0e-30)
+        updated, repair_diagnostics = positive_conservative_moment_reprojection(
+            updated_unclipped,
+            v,
+            v2,
+            w,
+            rho,
+            ux,
+            temperature,
+        )
+        if positivity_diagnostics is not None:
+            positivity_diagnostics["candidate_entry_count"] += repair_diagnostics[
+                "candidate_entry_count"
+            ]
+            positivity_diagnostics["collision_cell_count"] += repair_diagnostics[
+                "collision_cell_count"
+            ]
+            for key in (
+                "negative_entry_count",
+                "floor_repair_entry_count",
+                "repaired_cell_count",
+            ):
+                positivity_diagnostics[key] += repair_diagnostics[key]
+            positivity_diagnostics["minimum_unrepaired_value"] = torch.minimum(
+                positivity_diagnostics["minimum_unrepaired_value"],
+                repair_diagnostics["minimum_unrepaired_value"],
+            )
+            for key in (
+                "maximum_pre_repair_invariant_relative_error",
+                "maximum_post_repair_invariant_relative_error",
+                "maximum_repair_heat_flux_relative_change",
+            ):
+                positivity_diagnostics[key] = torch.maximum(
+                    positivity_diagnostics[key], repair_diagnostics[key]
+                )
         if i0 == 0:
             updated[0, positive] = ML[positive]
         if i1 == nx:

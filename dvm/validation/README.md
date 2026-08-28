@@ -36,6 +36,13 @@ whereas the heat-flux mode decays with `exp(-Pr*dt/tau)`.  Unit tests verify
 mass/momentum/energy conservation, target heat flux, the Prandtl relaxation
 rate, and the `Pr=1` BGK limit before the production run begins.
 
+Production Shakhov steps also use a positivity-preserving conservative repair.
+If the non-convex Shakhov update creates a negative deep-tail value, the
+affected spatial distribution is floored at the floating-point tiny value and
+exponentially reprojected onto its pre-collision mass, momentum, and energy.
+The run records the number of affected entries and cells, the largest invariant
+residual before and after repair, and the normalized heat-flux perturbation.
+
 ## Unity submission
 
 For the Shakhov/JFM production validation, use a dedicated checkout so the
@@ -49,6 +56,15 @@ It requests an 80-GB GPU and refuses to run unless PyTorch identifies the
 device as an NVIDIA A100.  Slurm sends email for BEGIN, END, FAIL, and
 TIME_LIMIT_80.  The default address is `roohie@umass.edu`; override it with
 `DVM_MAIL_USER` at submission time.
+
+After a prior fullstate is available, the preferred repair-validation launcher
+first replays one production step on that fullstate.  The complete M3 run starts
+only when the positivity audit passes:
+
+```bash
+bash scripts/unity_submit_m3_shakhov_repair_validation.sh \
+  /absolute/path/to/m3_shakhov_pr2over3_phi0p5_moments_fullstate.npz
+```
 
 The older BGK comparison can still be reproduced with the jobs below.
 

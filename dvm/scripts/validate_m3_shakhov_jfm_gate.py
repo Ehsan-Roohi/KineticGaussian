@@ -25,6 +25,10 @@ FLUX_LIMITS = {
     "momentum": 0.0075,
     "energy": 0.0075,
 }
+POSITIVITY_LIMITS = {
+    "post_repair_invariant_relative_error": 1.0e-10,
+    "repair_heat_flux_relative_change": 1.0e-4,
+}
 
 
 def scalar(data: np.lib.npyio.NpzFile, key: str, default=None):
@@ -73,6 +77,35 @@ def main() -> None:
         prandtl = float(scalar(data, "prandtl", math.nan))
         phi = float(scalar(data, "viscosity_exponent", math.nan))
         relaxation_model = str(scalar(data, "relaxation_model", "unrecorded"))
+        positivity_method = str(
+            scalar(data, "shakhov_positivity_method", "unrecorded")
+        )
+        positivity_post_invariant = float(
+            scalar(
+                data,
+                "shakhov_maximum_post_repair_invariant_relative_error",
+                math.nan,
+            )
+        )
+        positivity_heat_flux_change = float(
+            scalar(
+                data,
+                "shakhov_maximum_repair_heat_flux_relative_change",
+                math.nan,
+            )
+        )
+        positivity_negative_entry_count = scalar(
+            data, "shakhov_negative_entry_count", None
+        )
+        positivity_floor_repair_entry_count = scalar(
+            data, "shakhov_floor_repair_entry_count", None
+        )
+        positivity_repaired_cell_count = scalar(
+            data, "shakhov_repaired_cell_count", None
+        )
+        positivity_minimum_unrepaired_value = scalar(
+            data, "shakhov_minimum_unrepaired_value", None
+        )
         temporal_converged = bool(scalar(data, "temporal_converged", False))
         completed_steps = int(scalar(data, "temporal_completed_steps", -1))
 
@@ -99,6 +132,30 @@ def main() -> None:
             relaxation_model,
             "local_tau_mu_over_p",
             relaxation_model == "local_tau_mu_over_p",
+        )
+        add_check(
+            "shakhov_positivity_method",
+            positivity_method,
+            "floor_then_exponential_moment_reprojection",
+            positivity_method == "floor_then_exponential_moment_reprojection",
+        )
+        add_check(
+            "post_repair_invariant_relative_error",
+            positivity_post_invariant,
+            POSITIVITY_LIMITS["post_repair_invariant_relative_error"],
+            math.isfinite(positivity_post_invariant)
+            and positivity_post_invariant
+            <= POSITIVITY_LIMITS["post_repair_invariant_relative_error"],
+            "relative",
+        )
+        add_check(
+            "repair_heat_flux_relative_change",
+            positivity_heat_flux_change,
+            POSITIVITY_LIMITS["repair_heat_flux_relative_change"],
+            math.isfinite(positivity_heat_flux_change)
+            and positivity_heat_flux_change
+            <= POSITIVITY_LIMITS["repair_heat_flux_relative_change"],
+            "relative",
         )
         add_check(
             "temporal_convergence",
@@ -161,6 +218,20 @@ def main() -> None:
         },
         "external_error_limits": ERROR_LIMITS,
         "flux_limits": FLUX_LIMITS,
+        "positivity_limits": POSITIVITY_LIMITS,
+        "positivity_diagnostics": {
+            "method": positivity_method,
+            "negative_entry_count": positivity_negative_entry_count,
+            "floor_repair_entry_count": positivity_floor_repair_entry_count,
+            "repaired_cell_count": positivity_repaired_cell_count,
+            "minimum_unrepaired_value": positivity_minimum_unrepaired_value,
+            "maximum_post_repair_invariant_relative_error": (
+                positivity_post_invariant
+            ),
+            "maximum_repair_heat_flux_relative_change": (
+                positivity_heat_flux_change
+            ),
+        },
         "checks": checks,
         "scientific_scope": (
             "PASS means the converged Shakhov-DVM solution satisfies the declared "
