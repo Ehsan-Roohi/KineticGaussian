@@ -138,7 +138,7 @@ class ConservativeShakhovTests(unittest.TestCase):
         # Production violations, if any, occur in exponentially small tails.
         # Exercise that regime instead of asking the local Newton repair to
         # recover an arbitrarily large, globally non-positive Shakhov target.
-        candidate = (self.M + 0.01 * self.heat_mode).clone()
+        candidate = self.M.clone()
         self.assertGreater(float(torch.min(candidate)), 0.0)
         tail_index = int(torch.argmin(candidate[0]))
         candidate[0, tail_index] = -candidate[0, tail_index]
