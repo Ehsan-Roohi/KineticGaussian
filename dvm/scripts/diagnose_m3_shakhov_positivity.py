@@ -25,6 +25,7 @@ from dvm_bgk_normal_shock_conservative import (  # noqa: E402
 
 POST_INVARIANT_LIMIT = 1.0e-10
 HEAT_FLUX_CHANGE_LIMIT = 1.0e-4
+FOUR_MOMENT_LIMIT = 1.0e-10
 
 
 def scalar(data: np.lib.npyio.NpzFile, key: str, default=None):
@@ -66,6 +67,9 @@ def new_diagnostics(device: torch.device, dtype: torch.dtype) -> dict:
             (), device=device, dtype=dtype
         ),
         "maximum_repair_heat_flux_relative_change": torch.zeros(
+            (), device=device, dtype=dtype
+        ),
+        "maximum_post_repair_four_moment_relative_error": torch.zeros(
             (), device=device, dtype=dtype
         ),
     }
@@ -163,11 +167,16 @@ def main() -> None:
     heat_flux_change = float(
         value(diagnostics["maximum_repair_heat_flux_relative_change"])
     )
+    four_moment_error = float(
+        value(diagnostics["maximum_post_repair_four_moment_relative_error"])
+    )
     passed = (
         math.isfinite(post_invariant)
         and post_invariant <= POST_INVARIANT_LIMIT
         and math.isfinite(heat_flux_change)
         and heat_flux_change <= HEAT_FLUX_CHANGE_LIMIT
+        and math.isfinite(four_moment_error)
+        and four_moment_error <= FOUR_MOMENT_LIMIT
     )
     report = {
         "status": "PASS" if passed else "FAIL",
@@ -202,12 +211,18 @@ def main() -> None:
             ),
             "maximum_post_repair_invariant_relative_error": post_invariant,
             "maximum_repair_heat_flux_relative_change": heat_flux_change,
+            "maximum_post_repair_four_moment_relative_error": (
+                four_moment_error
+            ),
         },
         "limits": {
             "maximum_post_repair_invariant_relative_error": (
                 POST_INVARIANT_LIMIT
             ),
             "maximum_repair_heat_flux_relative_change": HEAT_FLUX_CHANGE_LIMIT,
+            "maximum_post_repair_four_moment_relative_error": (
+                FOUR_MOMENT_LIMIT
+            ),
         },
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)

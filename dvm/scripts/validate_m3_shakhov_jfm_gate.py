@@ -28,6 +28,7 @@ FLUX_LIMITS = {
 POSITIVITY_LIMITS = {
     "post_repair_invariant_relative_error": 1.0e-10,
     "repair_heat_flux_relative_change": 1.0e-4,
+    "post_repair_four_moment_relative_error": 1.0e-10,
 }
 
 
@@ -94,6 +95,13 @@ def main() -> None:
                 math.nan,
             )
         )
+        positivity_four_moment_error = float(
+            scalar(
+                data,
+                "shakhov_maximum_post_repair_four_moment_relative_error",
+                math.nan,
+            )
+        )
         positivity_negative_entry_count = scalar(
             data, "shakhov_negative_entry_count", None
         )
@@ -136,8 +144,9 @@ def main() -> None:
         add_check(
             "shakhov_positivity_method",
             positivity_method,
-            "floor_then_exponential_moment_reprojection",
-            positivity_method == "floor_then_exponential_moment_reprojection",
+            "floor_then_four_moment_exponential_reprojection",
+            positivity_method
+            == "floor_then_four_moment_exponential_reprojection",
         )
         add_check(
             "post_repair_invariant_relative_error",
@@ -155,6 +164,19 @@ def main() -> None:
             math.isfinite(positivity_heat_flux_change)
             and positivity_heat_flux_change
             <= POSITIVITY_LIMITS["repair_heat_flux_relative_change"],
+            "relative",
+        )
+        add_check(
+            "post_repair_four_moment_relative_error",
+            positivity_four_moment_error,
+            POSITIVITY_LIMITS[
+                "post_repair_four_moment_relative_error"
+            ],
+            math.isfinite(positivity_four_moment_error)
+            and positivity_four_moment_error
+            <= POSITIVITY_LIMITS[
+                "post_repair_four_moment_relative_error"
+            ],
             "relative",
         )
         add_check(
@@ -230,6 +252,9 @@ def main() -> None:
             ),
             "maximum_repair_heat_flux_relative_change": (
                 positivity_heat_flux_change
+            ),
+            "maximum_post_repair_four_moment_relative_error": (
+                positivity_four_moment_error
             ),
         },
         "checks": checks,

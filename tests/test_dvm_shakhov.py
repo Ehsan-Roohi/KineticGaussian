@@ -135,40 +135,64 @@ class ConservativeShakhovTests(unittest.TestCase):
         self.assertEqual(int(diagnostics["repaired_cell_count"]), 0)
 
     def test_positive_reprojection_restores_invariants_after_tail_flooring(self):
-        # Production violations, if any, occur in exponentially small tails.
-        # Exercise that regime instead of asking the local Newton repair to
-        # recover an arbitrarily large, globally non-positive Shakhov target.
-        candidate = self.M.clone()
+        # Start from a positive nonequilibrium distribution with nonzero heat
+        # flux, then introduce one negative velocity-tail entry.  The repair
+        # must preserve qx as well as the three collision invariants.
+        candidate = self.f.clone()
         self.assertGreater(float(torch.min(candidate)), 0.0)
         tail_index = int(torch.argmin(candidate[0]))
         candidate[0, tail_index] = -candidate[0, tail_index]
         self.assertLess(float(torch.min(candidate)), 0.0)
+
+        cx = self.v[None, :, 0] - self.ux[:, None]
+        c2 = cx**2 + self.v[None, :, 1] ** 2 + self.v[None, :, 2] ** 2
+        qx_candidate = 0.5 * torch.sum(
+            candidate * c2 * cx * self.w[None, :], dim=1
+        )
 
         repaired, diagnostics = positive_conservative_moment_reprojection(
             candidate,
             self.v,
             self.v2,
             self.w,
-            self.M_rho,
-            self.M_ux,
-            self.M_T,
-            newton_iterations=8,
+            self.rho,
+            self.ux,
+            self.T,
+            newton_iterations=12,
         )
         rho, ux, temperature, _, _ = moments(
             repaired, self.v, self.v2, self.w
         )
+        qx_repaired = 0.5 * torch.sum(
+            repaired * c2 * cx * self.w[None, :], dim=1
+        )
         self.assertGreater(float(torch.min(repaired)), 0.0)
         self.assertGreater(int(diagnostics["negative_entry_count"]), 0)
         self.assertGreater(int(diagnostics["repaired_cell_count"]), 0)
-        torch.testing.assert_close(rho, self.M_rho, rtol=2.0e-10, atol=2.0e-12)
-        torch.testing.assert_close(ux, self.M_ux, rtol=2.0e-10, atol=2.0e-12)
+        torch.testing.assert_close(rho, self.rho, rtol=2.0e-10, atol=2.0e-12)
+        torch.testing.assert_close(ux, self.ux, rtol=2.0e-10, atol=2.0e-12)
         torch.testing.assert_close(
-            temperature, self.M_T, rtol=2.0e-10, atol=2.0e-12
+            temperature, self.T, rtol=2.0e-10, atol=2.0e-12
+        )
+        torch.testing.assert_close(
+            qx_repaired, qx_candidate, rtol=2.0e-10, atol=2.0e-12
         )
         self.assertLess(
             float(
                 diagnostics[
                     "maximum_post_repair_invariant_relative_error"
+                ]
+            ),
+            2.0e-10,
+        )
+        self.assertLess(
+            float(diagnostics["maximum_repair_heat_flux_relative_change"]),
+            2.0e-10,
+        )
+        self.assertLess(
+            float(
+                diagnostics[
+                    "maximum_post_repair_four_moment_relative_error"
                 ]
             ),
             2.0e-10,

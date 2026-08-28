@@ -244,6 +244,9 @@ def new_shakhov_positivity_diagnostics(device, dtype):
         "maximum_repair_heat_flux_relative_change": torch.zeros(
             (), device=device, dtype=dtype
         ),
+        "maximum_post_repair_four_moment_relative_error": torch.zeros(
+            (), device=device, dtype=dtype
+        ),
     }
 
 
@@ -265,7 +268,7 @@ def shakhov_positivity_metadata(diagnostics):
     repaired_cells = int(value("repaired_cell_count"))
     return {
         "shakhov_positivity_method": np.array(
-            "floor_then_exponential_moment_reprojection"
+            "floor_then_four_moment_exponential_reprojection"
         ),
         "shakhov_candidate_entry_count": np.array(candidate_entries),
         "shakhov_collision_cell_count": np.array(collision_cells),
@@ -292,6 +295,9 @@ def shakhov_positivity_metadata(diagnostics):
         ),
         "shakhov_maximum_repair_heat_flux_relative_change": np.array(
             float(value("maximum_repair_heat_flux_relative_change"))
+        ),
+        "shakhov_maximum_post_repair_four_moment_relative_error": np.array(
+            float(value("maximum_post_repair_four_moment_relative_error"))
         ),
     }
 
@@ -409,7 +415,7 @@ def main():
         "viscosity_law": np.array("mu/mu1=(T/T1)^phi"),
         "relaxation_law": np.array("tau/tau1=(T/T1)^phi*(p1/p)"),
         "shakhov_discretization": np.array(
-            "invariant_projected_exact_heat_mode_with_positive_conservative_repair"
+            "invariant_projected_exact_heat_mode_with_positive_four_moment_repair"
             if args.collision_model == "shakhov"
             else "not_applicable"
         ),
@@ -593,7 +599,8 @@ def main():
                     f"min_candidate={float(positivity_metadata['shakhov_minimum_unrepaired_value']):.3e} "
                     f"pre_inv={float(positivity_metadata['shakhov_maximum_pre_repair_invariant_relative_error']):.3e} "
                     f"post_inv={float(positivity_metadata['shakhov_maximum_post_repair_invariant_relative_error']):.3e} "
-                    f"q_change={float(positivity_metadata['shakhov_maximum_repair_heat_flux_relative_change']):.3e}",
+                    f"q_change={float(positivity_metadata['shakhov_maximum_repair_heat_flux_relative_change']):.3e} "
+                    f"post_four={float(positivity_metadata['shakhov_maximum_post_repair_four_moment_relative_error']):.3e}",
                     flush=True,
                 )
             checkpoint_metadata = {

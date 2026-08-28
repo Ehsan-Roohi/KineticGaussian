@@ -24,7 +24,7 @@ CASE = {
     "viscosity_exponent": 0.5,
     "viscosity_law": "mu/mu1=(T/T1)^0.5",
     "relaxation_law": "tau/tau1=(T/T1)^0.5*(p1/p)",
-    "positivity_repair": "floor_then_exponential_moment_reprojection",
+    "positivity_repair": "floor_then_four_moment_exponential_reprojection",
     "xhalf": 60.0,
     "nx": 1800,
     "nvx": 121,

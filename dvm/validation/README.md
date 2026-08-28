@@ -37,11 +37,12 @@ mass/momentum/energy conservation, target heat flux, the Prandtl relaxation
 rate, and the `Pr=1` BGK limit before the production run begins.
 
 Production Shakhov steps also use a positivity-preserving conservative repair.
-If the non-convex Shakhov update creates a negative deep-tail value, the
+If the non-convex Shakhov update creates negative velocity-node values, the
 affected spatial distribution is floored at the floating-point tiny value and
-exponentially reprojected onto its pre-collision mass, momentum, and energy.
-The run records the number of affected entries and cells, the largest invariant
-residual before and after repair, and the normalized heat-flux perturbation.
+exponentially reprojected in a locally scaled basis onto its pre-collision mass,
+momentum, energy, and post-collision Shakhov heat flux.  The run records the
+number of affected entries and cells, the largest invariant residual before and
+after repair, the four-moment residual, and the normalized heat-flux change.
 
 ## Unity submission
 
