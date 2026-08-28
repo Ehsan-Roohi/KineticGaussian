@@ -10,6 +10,7 @@ REPO_ROOT=${KGFR_REPO_ROOT:-/project/pi_roohie_umass_edu/github_sync/KineticGaus
 RESULTS_BASE=${KGFR_RESULTS_BASE:-/project/pi_roohie_umass_edu/KineticGaussian_results}
 MAIL_USER=${DVM_MAIL_USER:-roohie@umass.edu}
 PREFLIGHT_SLURM=${DVM_PREFLIGHT_SLURM:-slurm/m3_shakhov_repair_preflight_standard_gpu.slurm}
+PREFLIGHT_ONLY=${DVM_PREFLIGHT_ONLY:-0}
 FULLSTATE=$1
 RUN_TAG=${DVM_RUN_TAG:-$(date -u +%Y%m%dT%H%M%SZ)}
 OUTPUT_ROOT="$RESULTS_BASE/m3_shakhov_repair_jfm_$RUN_TAG"
@@ -37,6 +38,10 @@ if [[ ! -f "$PREFLIGHT_SLURM" ]]; then
   echo "Preflight Slurm file not found: $PREFLIGHT_SLURM" >&2
   exit 6
 fi
+if [[ "$PREFLIGHT_ONLY" != 0 && "$PREFLIGHT_ONLY" != 1 ]]; then
+  echo "DVM_PREFLIGHT_ONLY must be 0 or 1; found: $PREFLIGHT_ONLY" >&2
+  exit 7
+fi
 
 PREFLIGHT_JOB=$(
   sbatch --parsable \
@@ -45,6 +50,20 @@ PREFLIGHT_JOB=$(
     --export=ALL,KGFR_REPO_ROOT="$REPO_ROOT",DVM_RESTART_FULLSTATE="$FULLSTATE",DVM_REPAIR_PREFLIGHT_REPORT="$PREFLIGHT_REPORT" \
     "$PREFLIGHT_SLURM"
 )
+
+if [[ "$PREFLIGHT_ONLY" == 1 ]]; then
+  echo "[preflight_job] $PREFLIGHT_JOB"
+  echo "[production_job] not submitted (preflight-only mode)"
+  echo "[email] $MAIL_USER"
+  echo "[repo] $REPO_ROOT"
+  echo "[commit] $(git rev-parse HEAD)"
+  echo "[source_fullstate] $FULLSTATE"
+  echo "[preflight_slurm] $PREFLIGHT_SLURM"
+  echo "[preflight_report] $PREFLIGHT_REPORT"
+  echo "[output_root] $OUTPUT_ROOT"
+  echo "[watch] squeue -j $PREFLIGHT_JOB -o '%.18i %.24j %.12T %.12M %.12l %.30R'"
+  exit 0
+fi
 
 PRODUCTION_JOB=$(
   sbatch --parsable \
