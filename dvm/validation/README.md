@@ -60,6 +60,41 @@ is `roohie@umass.edu`; override it with `DVM_MAIL_USER` at submission time.
 The legacy A100 profile remains available only by explicitly setting
 `DVM_PRODUCTION_SLURM=slurm/m3_shakhov_jfm_a100.slurm`.
 
+### Restartable A100 run on `gpu,gpu-preempt`
+
+The preemptible A100 launcher saves the complete distribution, convergence
+tracker, positivity counters, recentering counters, and last density profile in
+an atomic NPZ checkpoint every 3000 steps.  It also requests a checkpoint when
+Slurm sends `USR1` or `TERM`.  The batch job is requeued with the same job ID and
+the next attempt automatically resumes that checkpoint.  If interruption occurs
+after the final moments have been written, it resumes only the comparison,
+validation gate, and bundle creation.
+
+```bash
+bash scripts/unity_submit_m3_shakhov_a100_preempt.sh
+```
+
+This job requests `--partition=gpu,gpu-preempt`, `--constraint=vram80`, and
+`--requeue`; it rejects any allocated device whose name does not contain
+`A100`.  Email notifications cover BEGIN, REQUEUE, END, FAIL, and
+TIME_LIMIT_80.  Override the checkpoint interval with, for example,
+`DVM_CHECKPOINT_EVERY=1500` at submission time.
+
+After the first `[checkpoint saved]` line appears, a safe manual interruption
+test is:
+
+```bash
+scancel --batch --signal=USR1 JOB_ID
+```
+
+Do not use plain `scancel JOB_ID` for this test, because that cancels the job
+instead of invoking its checkpoint-and-requeue path.  Confirm the resumed log
+contains `[restart loaded]` and that `Restarts` increased:
+
+```bash
+scontrol show job JOB_ID | grep -o 'Restarts=[0-9]*'
+```
+
 After a prior fullstate is available, the preferred repair-validation launcher
 first replays one production step on that fullstate.  The complete M3 run starts
 only when the positivity audit passes:

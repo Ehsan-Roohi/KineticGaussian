@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import zipfile
@@ -49,6 +50,33 @@ def run(command: list[str], cwd: Path, check: bool = True) -> subprocess.Complet
     return subprocess.run(command, cwd=cwd, check=check)
 
 
+def run_interruptible_solver(
+    command: list[str], cwd: Path
+) -> subprocess.CompletedProcess:
+    """Forward Slurm checkpoint signals to the active solver process."""
+
+    print("[command]", " ".join(command), flush=True)
+    process = subprocess.Popen(command, cwd=cwd)
+
+    def forward_checkpoint_signal(signum, _frame):
+        if process.poll() is None:
+            print(
+                f"[runner] forwarding {signal.Signals(signum).name} as SIGUSR1 "
+                f"to solver pid={process.pid}",
+                flush=True,
+            )
+            process.send_signal(signal.SIGUSR1)
+
+    previous_usr1 = signal.signal(signal.SIGUSR1, forward_checkpoint_signal)
+    previous_term = signal.signal(signal.SIGTERM, forward_checkpoint_signal)
+    try:
+        returncode = process.wait()
+    finally:
+        signal.signal(signal.SIGUSR1, previous_usr1)
+        signal.signal(signal.SIGTERM, previous_term)
+    return subprocess.CompletedProcess(command, returncode)
+
+
 def sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -65,12 +93,20 @@ def main() -> None:
     parser.add_argument("--max-steps", type=int, default=CASE["max_steps"])
     parser.add_argument("--profile-name", default=DEFAULT_PROFILE["name"])
     parser.add_argument("--x-chunk", type=int, default=DEFAULT_PROFILE["x_chunk"])
+    parser.add_argument("--checkpoint-every", type=int, default=0)
+    parser.add_argument(
+        "--resume-auto",
+        action="store_true",
+        help="Resume the solver checkpoint or continue post-processing a final state.",
+    )
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
     if args.x_chunk <= 0:
         parser.error("--x-chunk must be positive")
     if not args.profile_name or "/" in args.profile_name:
         parser.error("--profile-name must be a nonempty directory name")
+    if args.checkpoint_every < 0:
+        parser.error("--checkpoint-every must be nonnegative")
     profile = {"name": args.profile_name, "x_chunk": args.x_chunk}
 
     repo_root = Path(__file__).resolve().parents[2]
@@ -81,9 +117,10 @@ def main() -> None:
     outdir.mkdir(parents=True, exist_ok=True)
 
     moments = outdir / "m3_shakhov_pr2over3_phi0p5_moments.npz"
+    checkpoint = outdir / "m3_shakhov_pr2over3_phi0p5_restart.npz"
     basic_figure = outdir / "m3_shakhov_pr2over3_phi0p5_profiles.png"
     validation_dir = outdir / "jfm_comparison"
-    if moments.exists() and not args.overwrite:
+    if moments.exists() and not (args.overwrite or args.resume_auto):
         raise SystemExit(
             f"Refusing to overwrite {moments}. Use a new --output-root or pass --overwrite."
         )
@@ -95,6 +132,10 @@ def main() -> None:
         **CASE,
         "max_steps": args.max_steps,
         "profile": profile,
+        "checkpoint_every": args.checkpoint_every,
+        "checkpoint_path": str(checkpoint),
+        "resume_auto": args.resume_auto,
+        "slurm_restart_count": os.environ.get("SLURM_RESTART_COUNT", "0"),
         "device": args.device,
         "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
         "slurm_job_name": os.environ.get("SLURM_JOB_NAME"),
@@ -155,7 +196,31 @@ def main() -> None:
         "--device", args.device,
         "--dtype", CASE["dtype"],
     ]
-    run(solver_command, repo_root)
+    if args.checkpoint_every > 0 or args.resume_auto:
+        solver_command.extend(
+            [
+                "--checkpoint", str(checkpoint),
+                "--checkpoint-every", str(args.checkpoint_every),
+            ]
+        )
+    if args.resume_auto and checkpoint.is_file() and not moments.is_file():
+        solver_command.extend(["--restart", str(checkpoint)])
+        print(f"[resume] continuing solver from {checkpoint}", flush=True)
+
+    if moments.is_file() and args.resume_auto:
+        print(
+            f"[resume] final moments already exist; continuing post-processing: {moments}",
+            flush=True,
+        )
+    else:
+        solver_result = run_interruptible_solver(solver_command, repo_root)
+        if solver_result.returncode == 75:
+            print("[runner] solver checkpointed for Slurm requeue", flush=True)
+            raise SystemExit(75)
+        if solver_result.returncode != 0:
+            raise subprocess.CalledProcessError(
+                solver_result.returncode, solver_command
+            )
 
     comparison = repo_root / "dvm" / "scripts" / "compare_m3_jadhav_jfm2021.py"
     run(

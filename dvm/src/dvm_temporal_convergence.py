@@ -94,6 +94,44 @@ class TemporalConvergenceTracker:
         self.previous = current
         return entry
 
+    def state_dict(self) -> dict[str, object]:
+        """Return a pickle-free snapshot suitable for an NPZ restart file."""
+
+        return {
+            "previous": (
+                None
+                if self.previous is None
+                else {key: value.copy() for key, value in self.previous.items()}
+            ),
+            "consecutive_passes": int(self.consecutive_passes),
+            "history": [dict(entry) for entry in self.history],
+        }
+
+    def load_state_dict(self, state: Mapping[str, object]) -> None:
+        """Restore a snapshot created by :meth:`state_dict`."""
+
+        previous = state.get("previous")
+        if previous is None:
+            restored_previous = None
+        else:
+            missing = [key for key in MACRO_KEYS + NONEQ_KEYS if key not in previous]
+            if missing:
+                raise ValueError(f"Temporal restart state missing profiles {missing}")
+            restored_previous = {
+                key: _array(previous[key]).copy() for key in MACRO_KEYS + NONEQ_KEYS
+            }
+
+        consecutive_passes = int(state.get("consecutive_passes", 0))
+        if consecutive_passes < 0:
+            raise ValueError("Temporal consecutive pass count cannot be negative")
+        history = state.get("history", [])
+        if not isinstance(history, list):
+            raise ValueError("Temporal history must be a list")
+
+        self.previous = restored_previous
+        self.consecutive_passes = consecutive_passes
+        self.history = [dict(entry) for entry in history]
+
     def metadata(self, completed_steps: int) -> dict[str, np.ndarray]:
         latest = self.history[-1] if self.history else {}
         return {

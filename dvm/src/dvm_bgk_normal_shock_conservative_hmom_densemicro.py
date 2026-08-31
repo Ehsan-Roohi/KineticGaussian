@@ -1,6 +1,8 @@
 #!/usr/bin/env python
 import argparse
 import json
+import os
+import signal
 import sys
 from pathlib import Path
 
@@ -31,6 +33,24 @@ from dvm_velocity_grid import (
     grid_metadata,
 )
 from dvm_temporal_convergence import TemporalConvergenceTracker
+
+
+RESTART_VERSION = 1
+CHECKPOINT_EXIT_CODE = 75
+_checkpoint_requested = False
+_checkpoint_signal = None
+
+
+def request_checkpoint(signum, _frame):
+    """Ask the time-stepping loop to checkpoint at the next safe boundary."""
+
+    global _checkpoint_requested, _checkpoint_signal
+    _checkpoint_requested = True
+    _checkpoint_signal = signal.Signals(signum).name
+    print(
+        f"[checkpoint] received {_checkpoint_signal}; saving at next step boundary",
+        flush=True,
+    )
 
 
 def higher_moments(
@@ -317,6 +337,234 @@ def recenter_metadata(diagnostics):
     }
 
 
+def restart_config(args):
+    """Return the physics and discretization fields that must match on restart."""
+
+    return {
+        "M1": float(args.M1),
+        "gamma": float(args.gamma),
+        "rho1": float(args.rho1),
+        "T1": float(args.T1),
+        "xhalf_mfp": float(args.xhalf_mfp),
+        "nx": int(args.nx),
+        "nvx": int(args.nvx),
+        "nvy": int(args.nvy),
+        "nvz": int(args.nvz),
+        "vmax": float(args.vmax),
+        "grid_mode": str(args.grid_mode),
+        "cfl": float(args.cfl),
+        "corr_iters": int(args.corr_iters),
+        "collision_model": str(args.collision_model),
+        "prandtl": float(args.prandtl),
+        "viscosity_exponent": (
+            None
+            if args.viscosity_exponent is None
+            else float(args.viscosity_exponent)
+        ),
+        "dtype": str(args.dtype),
+    }
+
+
+def _cpu_array(value):
+    if isinstance(value, torch.Tensor):
+        return value.detach().cpu().numpy()
+    return np.asarray(value)
+
+
+def atomic_save_restart_checkpoint(
+    path,
+    f,
+    completed_step,
+    args,
+    temporal,
+    positivity_diagnostics,
+    shift_diagnostics,
+    last_rho,
+):
+    """Atomically save everything required to continue the time integration."""
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp.npz")
+    temporal_state = temporal.state_dict()
+    previous = temporal_state["previous"]
+    data = {
+        "restart_version": np.array(RESTART_VERSION),
+        "completed_step": np.array(int(completed_step)),
+        "target_steps": np.array(int(args.steps)),
+        "restart_config_json": np.array(
+            json.dumps(restart_config(args), sort_keys=True)
+        ),
+        "f": _cpu_array(f),
+        "last_rho": (
+            np.empty(0, dtype=np.float64)
+            if last_rho is None
+            else _cpu_array(last_rho)
+        ),
+        "temporal_consecutive_passes": np.array(
+            int(temporal_state["consecutive_passes"])
+        ),
+        "temporal_history_json": np.array(
+            json.dumps(temporal_state["history"], separators=(",", ":"))
+        ),
+        **shakhov_positivity_metadata(positivity_diagnostics),
+        **recenter_metadata(shift_diagnostics),
+    }
+    if previous is not None:
+        for key, value in previous.items():
+            data[f"temporal_previous_{key}"] = np.asarray(value)
+
+    with temporary.open("wb") as stream:
+        np.savez(stream, **data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary, path)
+    print(
+        f"[checkpoint saved] {path} step={int(completed_step)}",
+        flush=True,
+    )
+
+
+def _restart_scalar(data, key):
+    return np.asarray(data[key]).reshape(()).item()
+
+
+def _validate_restart_config(saved, expected):
+    if set(saved) != set(expected):
+        raise ValueError("Restart configuration fields do not match this solver")
+    for key, expected_value in expected.items():
+        saved_value = saved[key]
+        if isinstance(expected_value, float):
+            if not np.isclose(saved_value, expected_value, rtol=0.0, atol=1.0e-14):
+                raise ValueError(
+                    f"Restart mismatch for {key}: {saved_value} != {expected_value}"
+                )
+        elif saved_value != expected_value:
+            raise ValueError(
+                f"Restart mismatch for {key}: {saved_value} != {expected_value}"
+            )
+
+
+def load_restart_checkpoint(
+    path,
+    args,
+    device,
+    dtype,
+    temporal,
+    positivity_diagnostics,
+    shift_diagnostics,
+):
+    """Load and validate an atomic restart checkpoint."""
+
+    path = Path(path)
+    with np.load(path, allow_pickle=False) as data:
+        version = int(_restart_scalar(data, "restart_version"))
+        if version != RESTART_VERSION:
+            raise ValueError(
+                f"Unsupported restart version {version}; expected {RESTART_VERSION}"
+            )
+        saved_config = json.loads(str(_restart_scalar(data, "restart_config_json")))
+        _validate_restart_config(saved_config, restart_config(args))
+
+        completed_step = int(_restart_scalar(data, "completed_step"))
+        target_steps = int(_restart_scalar(data, "target_steps"))
+        if target_steps != args.steps:
+            raise ValueError(
+                f"Restart target steps {target_steps} != requested {args.steps}"
+            )
+        if not 0 <= completed_step <= args.steps:
+            raise ValueError(
+                f"Restart step {completed_step} is outside [0, {args.steps}]"
+            )
+        expected_shape = (args.nx, args.nvx * args.nvy * args.nvz)
+        saved_f = np.asarray(data["f"])
+        if saved_f.shape != expected_shape:
+            raise ValueError(
+                f"Restart distribution shape {saved_f.shape} != {expected_shape}"
+            )
+        if not np.all(np.isfinite(saved_f)):
+            raise ValueError("Restart distribution contains non-finite values")
+        f = torch.as_tensor(saved_f.copy(), device=device, dtype=dtype)
+
+        previous = {}
+        for key in ("rho", "ux", "T", "qx", "sig", "M300", "M400neq"):
+            restart_key = f"temporal_previous_{key}"
+            if restart_key in data:
+                previous[key] = np.asarray(data[restart_key]).copy()
+        temporal.load_state_dict(
+            {
+                "previous": previous or None,
+                "consecutive_passes": int(
+                    _restart_scalar(data, "temporal_consecutive_passes")
+                ),
+                "history": json.loads(
+                    str(_restart_scalar(data, "temporal_history_json"))
+                ),
+            }
+        )
+
+        if positivity_diagnostics is not None:
+            integer_keys = {
+                "candidate_entry_count": "shakhov_candidate_entry_count",
+                "collision_cell_count": "shakhov_collision_cell_count",
+                "negative_entry_count": "shakhov_negative_entry_count",
+                "floor_repair_entry_count": "shakhov_floor_repair_entry_count",
+                "repaired_cell_count": "shakhov_repaired_cell_count",
+            }
+            float_keys = {
+                "minimum_unrepaired_value": "shakhov_minimum_unrepaired_value",
+                "maximum_pre_repair_invariant_relative_error": (
+                    "shakhov_maximum_pre_repair_invariant_relative_error"
+                ),
+                "maximum_post_repair_invariant_relative_error": (
+                    "shakhov_maximum_post_repair_invariant_relative_error"
+                ),
+                "maximum_repair_heat_flux_relative_change": (
+                    "shakhov_maximum_repair_heat_flux_relative_change"
+                ),
+                "maximum_post_repair_four_moment_relative_error": (
+                    "shakhov_maximum_post_repair_four_moment_relative_error"
+                ),
+            }
+            for target_key, source_key in integer_keys.items():
+                value = int(_restart_scalar(data, source_key))
+                current = positivity_diagnostics[target_key]
+                if isinstance(current, torch.Tensor):
+                    current.fill_(value)
+                else:
+                    positivity_diagnostics[target_key] = value
+            for target_key, source_key in float_keys.items():
+                positivity_diagnostics[target_key].fill_(
+                    float(_restart_scalar(data, source_key))
+                )
+
+        shift_diagnostics.update(
+            {
+                "count": int(_restart_scalar(data, "recenter_count")),
+                "cumulative_signed_shift": float(
+                    _restart_scalar(data, "recenter_cumulative_signed_shift")
+                ),
+                "cumulative_absolute_shift": float(
+                    _restart_scalar(data, "recenter_cumulative_absolute_shift")
+                ),
+                "maximum_absolute_shift": float(
+                    _restart_scalar(data, "recenter_maximum_absolute_shift")
+                ),
+            }
+        )
+        saved_last_rho = np.asarray(data["last_rho"])
+        last_rho = (
+            None
+            if saved_last_rho.size == 0
+            else torch.as_tensor(
+                saved_last_rho.copy(), device=device, dtype=dtype
+            )
+        )
+
+    print(f"[restart loaded] {path} step={completed_step}", flush=True)
+    return f, completed_step, last_rho
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="ref/standing_M2_conservative_hmom_dvm.npz")
@@ -340,6 +588,24 @@ def main():
     ap.add_argument("--cfl", type=float, default=0.75)
     ap.add_argument("--center-every", type=int, default=50)
     ap.add_argument("--save-every", type=int, default=1500)
+    ap.add_argument(
+        "--checkpoint",
+        type=Path,
+        default=None,
+        help="Atomic full-state checkpoint written during long calculations.",
+    )
+    ap.add_argument(
+        "--checkpoint-every",
+        type=int,
+        default=0,
+        help="Write a full-state checkpoint every N steps; zero disables periodic writes.",
+    )
+    ap.add_argument(
+        "--restart",
+        type=Path,
+        default=None,
+        help="Continue from a full-state checkpoint produced by this solver.",
+    )
     ap.add_argument("--temporal-macro-tol", type=float, default=0.0)
     ap.add_argument("--temporal-noneq-tol", type=float, default=0.0)
     ap.add_argument("--temporal-required-checks", type=int, default=0)
@@ -387,6 +653,19 @@ def main():
         args.temporal_macro_tol <= 0.0 or args.temporal_noneq_tol <= 0.0
     ):
         ap.error("positive temporal tolerances are required when the temporal gate is enabled")
+    if args.checkpoint_every < 0:
+        ap.error("--checkpoint-every must be nonnegative")
+    if args.checkpoint_every > 0 and args.checkpoint is None:
+        ap.error("--checkpoint is required when --checkpoint-every is positive")
+    if args.restart is not None and not args.restart.is_file():
+        ap.error(f"restart checkpoint does not exist: {args.restart}")
+
+    global _checkpoint_requested, _checkpoint_signal
+    _checkpoint_requested = False
+    _checkpoint_signal = None
+    if args.checkpoint is not None:
+        signal.signal(signal.SIGUSR1, request_checkpoint)
+        signal.signal(signal.SIGTERM, request_checkpoint)
 
     device = torch.device("cuda" if args.device == "auto" and torch.cuda.is_available() else args.device)
     dtype = torch.float64 if args.dtype == "float64" else torch.float32
@@ -475,12 +754,7 @@ def main():
     ux0 = (1-H)*states["u1"] + H*states["u2"]
     T0 = (1-H)*states["T1"] + H*states["T2"]
 
-    f = conservative_discrete_maxwellian_chunked(
-        v, v2, w, rho0, ux0, T0, niter=args.corr_iters, x_chunk=args.x_chunk
-    )
-
     rho_mid = 0.5*(states["rho1"] + states["rho2"])
-    last_rho = None
 
     running_out = str(Path(args.out).with_name(Path(args.out).stem + "_running.npz"))
     temporal = TemporalConvergenceTracker(
@@ -501,6 +775,30 @@ def main():
         "maximum_absolute_shift": 0.0,
     }
 
+    if args.restart is not None:
+        f, completed_step, last_rho = load_restart_checkpoint(
+            args.restart,
+            args,
+            device,
+            dtype,
+            temporal,
+            positivity_diagnostics,
+            shift_diagnostics,
+        )
+    else:
+        f = conservative_discrete_maxwellian_chunked(
+            v,
+            v2,
+            w,
+            rho0,
+            ux0,
+            T0,
+            niter=args.corr_iters,
+            x_chunk=args.x_chunk,
+        )
+        completed_step = 0
+        last_rho = None
+
     def record_recenter(shift):
         if abs(shift) <= 1.0e-10:
             return
@@ -511,9 +809,18 @@ def main():
             shift_diagnostics["maximum_absolute_shift"], abs(float(shift))
         )
 
-    completed_step = 0
-    for step in range(1, args.steps+1):
+    first_step = completed_step + 1
+    if args.stop_when_converged and temporal.converged:
+        print(
+            f"[restart] temporal gate already passed at step {completed_step}; "
+            "skipping further time steps",
+            flush=True,
+        )
+        first_step = args.steps + 1
+
+    for step in range(first_step, args.steps + 1):
         completed_step = step
+        stop_after_step = False
         # The native coordinate is x_tilde=x*rho1*sqrt(R*T1)/mu1, so tau1=1.
         # With a viscosity exponent, tau varies locally as mu(T)/p.
         if args.collision_model == "shakhov":
@@ -613,12 +920,50 @@ def main():
                 running_out, x_scaled, x_mfp, rho, ux, T, qx, sig, states,
                 args.xhalf_mfp, extra, checkpoint_metadata,
             )
-            if args.stop_when_converged and temporal.converged:
-                print(
-                    f"[temporal] stopping after certified convergence at step {step}",
-                    flush=True,
-                )
-                break
+            stop_after_step = bool(args.stop_when_converged and temporal.converged)
+
+        periodic_checkpoint = bool(
+            args.checkpoint is not None
+            and args.checkpoint_every > 0
+            and step % args.checkpoint_every == 0
+        )
+        if args.checkpoint is not None and (
+            periodic_checkpoint or _checkpoint_requested
+        ):
+            atomic_save_restart_checkpoint(
+                args.checkpoint,
+                f,
+                step,
+                args,
+                temporal,
+                positivity_diagnostics,
+                shift_diagnostics,
+                last_rho,
+            )
+        if _checkpoint_requested:
+            print(
+                f"[checkpoint] safe exit after {_checkpoint_signal} at step {step}",
+                flush=True,
+            )
+            raise SystemExit(CHECKPOINT_EXIT_CODE)
+        if stop_after_step:
+            print(
+                f"[temporal] stopping after certified convergence at step {step}",
+                flush=True,
+            )
+            break
+
+    if args.checkpoint is not None:
+        atomic_save_restart_checkpoint(
+            args.checkpoint,
+            f,
+            completed_step,
+            args,
+            temporal,
+            positivity_diagnostics,
+            shift_diagnostics,
+            last_rho,
+        )
 
     rho, ux, T, qx, sig = moments_chunked(f, v, v2, w, args.x_chunk)
     xs = find_crossing(x, rho, rho_mid)
